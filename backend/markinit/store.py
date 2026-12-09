@@ -68,6 +68,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS market_inputs (
                     node_id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS research_cache (fingerprint TEXT PRIMARY KEY, run_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS research_replays (run_id TEXT PRIMARY KEY, source_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_cache (key TEXT PRIMARY KEY, created_at TEXT NOT NULL, audio BYTEA NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_leases (key TEXT PRIMARY KEY, expires TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_requests (day TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS paper_marks (
                     day TEXT PRIMARY KEY, equity REAL NOT NULL,
                     weights TEXT NOT NULL, prices TEXT NOT NULL, allocation TEXT
@@ -164,11 +169,13 @@ class Store:
             result["result"] = json.loads(result["result"])
         return result
 
-    def latest(self, symbol: str) -> dict | None:
+    def latest(self, symbol: str | None = None, *, frontier: bool = False) -> dict | None:
         with self.connect() as conn:
             row = conn.execute(
                 """SELECT id FROM runs
-                   WHERE kind='research' AND symbol=? AND state='complete'
+                   WHERE kind='research' AND state='complete' AND result IS NOT NULL
+                     AND (?=0 OR symbol=?)
+                     AND (?=0 OR json_extract(result, '$.debate.thesis.mode')='frontier')
                      AND NOT EXISTS (
                         SELECT 1 FROM graph_members AS m JOIN evidence_log AS e ON e.id=m.node_id
                         WHERE m.run_id=runs.id AND e.state != 'verified'
@@ -177,9 +184,31 @@ class Store:
                           WHERE used.run_id=runs.id AND used.node_id='used:' || e.id)
                      )
                    ORDER BY created_at DESC LIMIT 1""",
-                (symbol,),
+                (int(symbol is not None), symbol or "", int(frontier)),
             ).fetchone()
         return self.get(row["id"]) if row else None
+
+    def cached_research(self, fingerprint: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("""
+                SELECT c.run_id FROM research_cache c WHERE c.fingerprint=?
+                AND NOT EXISTS (
+                    SELECT 1 FROM graph_members m JOIN evidence_log e ON m.node_id='used:' || e.id
+                    WHERE m.run_id=c.run_id AND e.state != 'verified'
+                      AND e.seq=(SELECT MAX(l.seq) FROM evidence_log l WHERE l.id=e.id)
+                )
+            """, (fingerprint,)).fetchone()
+        return row[0] if row else None
+
+    def remember_replay(self, run_id: str, source_id: str):
+        with self.connect() as conn:
+            conn.execute("INSERT INTO research_replays VALUES (?, ?)", (run_id, source_id))
+            conn.execute("UPDATE runs SET state='complete' WHERE id=?", (run_id,))
+
+    def replay_source(self, run_id: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT source_id FROM research_replays WHERE run_id=?", (run_id,)).fetchone()
+        return row[0] if row else None
 
     def state(self, run_id: str, state: str, error: str | None = None):
         with self.connect() as conn:
@@ -252,6 +281,7 @@ class Store:
     def complete(
         self, run_id: str, payload, graph: EvidenceGraph, forecast: Forecast | None = None,
         evidence_used: set[str] | None = None, market_inputs: dict[str, MarketSeries] | None = None,
+        fingerprint: str | None = None,
     ):
         members = {node.id for node in graph.nodes}
         members.update(f"used:{value}" for value in evidence_used or ())
@@ -273,6 +303,11 @@ class Store:
                 "UPDATE runs SET state='complete', result=? WHERE id=?",
                 (payload.model_dump_json(), run_id),
             )
+            if fingerprint:
+                conn.execute("""
+                    INSERT INTO research_cache VALUES (?, ?)
+                    ON CONFLICT(fingerprint) DO UPDATE SET run_id=excluded.run_id
+                """, (fingerprint, run_id))
 
     def invalid_graph_members(self, run_id: str) -> set[str]:
         with self.connect() as conn:
@@ -283,6 +318,12 @@ class Store:
                 (run_id,),
             ).fetchall()
         return {row["id"] for row in rows}
+
+    def used_members(self, run_id: str) -> set[str]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT node_id FROM graph_members WHERE run_id=? AND node_id LIKE ?",
+                                (run_id, "used:%")).fetchall()
+        return {row[0][5:] for row in rows}
 
     def graph(self, run_id: str) -> EvidenceGraph | None:
         with self.connect() as conn:

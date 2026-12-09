@@ -14,7 +14,7 @@ import MarketChart from './MarketChart'
 import PortfolioView from './PortfolioView'
 import SettingsView from './SettingsView'
 import ShockView from './ShockView'
-import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, percent } from './ui'
+import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, percent, timestamp } from './ui'
 
 const pages = {
   research: { nav: 'Research desk', title: 'Company research', description: 'Market data, evidence, and investment thesis in one workspace.', icon: ChartNoAxesCombined },
@@ -179,8 +179,19 @@ export default function App() {
   const [submitError, setSubmitError] = useState('')
   const universe = useCompanies()
   const health = useResource<{ status: string }>('health')
+  const recorded = useResource<{ run_id: string; symbol: string; executed_at: string; models: string[] } | null>(
+    !location.run && !location.shock && location.page === 'research'
+      ? 'recorded' + (location.symbol ? '?symbol=' + encodeURIComponent(location.symbol) : '') : null,
+  )
   const research = useRun<CompanyResearch>('research', location.run)
   const shock = useRun<ShockResult>('shocks', location.shock)
+
+  useEffect(() => {
+    const entry = recorded.data
+    if (!entry || sending || readLocation().run || readLocation().page !== 'research') return
+    window.history.replaceState(null, '', makeUrl({ run: entry.run_id, symbol: entry.symbol }))
+    setLocation(readLocation())
+  }, [recorded.data, sending])
 
   useEffect(() => {
     const restore = () => {
@@ -282,7 +293,8 @@ export default function App() {
   const view = {
     research: <Overview company={company} research={research.result} pending={research.pending} events={research.events} connection={research.connection} go={(target) => go(target)} openEvidence={openEvidence} />,
     forecasts: <ForecastView forecast={research.result?.forecast} history={research.result?.forecast_history ?? []} pending={research.pending} />,
-    debate: <DebateView debate={research.result?.debate} events={research.events} pending={research.pending} openEvidence={openEvidence} />,
+    debate: <DebateView debate={research.result?.debate} events={research.events} pending={research.pending} openEvidence={openEvidence}
+      voiceRun={research.result ? { kind: 'research', id: research.result.run_id } : undefined} />,
     evidence: <EvidenceView key={location.scope} items={scopedShock ? [...shockEvidence.values()] : evidence} selected={location.citation} pending={scopedRun.pending}
       open={(id) => openEvidence(id, location.scope)} scopeControl={scopeControl}
       auditLink={<button type="button" className="button secondary" onClick={() => go('audit', location.scope)}>View run lineage <ArrowRight size={15} aria-hidden="true" /></button>} />,
@@ -330,6 +342,11 @@ export default function App() {
             </form>}
           </div>
           {page !== 'settings' && <>
+            {recordedReplay && research.result?.provenance && <p className="muted">
+              Recorded {timestamp(research.result.provenance.created_at)}
+              {Array.from(new Set(research.events.flatMap(event => event.inference?.source === 'live' && event.inference.model
+                ? [event.inference.model] : []))).map(model => <span key={model}> · {model}</span>)}
+            </p>}
             {sending && <p className="muted" role="status">Research is in progress. Open the audit trail when the run finishes.</p>}
             {universe.error && <Notice text={'Company list: ' + universe.error} retry={universe.reload} />}
             {submitError && <Notice text={submitError} />}

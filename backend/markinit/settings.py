@@ -375,6 +375,27 @@ class ProviderSettings:
         if not key or not base:
             return None
         defaults = ProviderConfig.for_connection(key, model, base, provider)
+        if provider == "gemini" and self.public:
+            primary_project = os.getenv("MARKINIT_GEMINI_PROJECT", "").strip()
+            secondary_project = os.getenv("MARKINIT_GEMINI_FALLBACK_PROJECT", "").strip()
+            secondary_key = os.getenv("MARKINIT_GEMINI_FALLBACK_API_KEY", "").strip()
+
+            def limits(prefix):
+                values = tuple(os.getenv(f"{prefix}_{dimension}", "") for dimension in ("RPM", "TPM", "RPD"))
+                if all(len(value) <= 8 and value.isascii() and value.isdecimal()
+                       and 0 < int(value) <= 10_000_000 for value in values):
+                    return tuple(map(int, values))
+                return None
+
+            primary_limits = limits("MARKINIT_GEMINI_PROJECT")
+            secondary_limits = limits("MARKINIT_GEMINI_FALLBACK_PROJECT")
+            fallback = None
+            if (primary_project and secondary_project and secondary_project != primary_project
+                    and primary_limits and secondary_limits and secondary_key and secondary_key != key):
+                fallback = replace(defaults, api_key=secondary_key, reasoning_effort=effort,
+                                   quota_project=secondary_project, project_limits=secondary_limits)
+            return replace(defaults, reasoning_effort=effort, quota_project=primary_project or None,
+                           project_limits=primary_limits if primary_project else None, fallback=fallback)
         return replace(
             defaults, api_key=key, model=model, base_url=base, provider=provider,
             reasoning_effort=effort, quota_project=quota or None,

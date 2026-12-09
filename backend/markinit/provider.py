@@ -101,6 +101,8 @@ class ProviderConfig:
     reasoning_effort: str | None = None
     quota_project: str | None = None
     rate_key: str | None = field(default=None, repr=False)
+    project_limits: tuple[int, int, int] | None = None
+    fallback: "ProviderConfig | None" = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls) -> "ProviderConfig | None":
@@ -159,7 +161,9 @@ def _digest(*values: object) -> str:
 
 
 def _rate_scope(config: ProviderConfig, base: httpx.URL) -> str:
-    quota_project = config.quota_project if config.provider == "gemini-adc" else None
+    quota_project = config.quota_project if config.provider in {"gemini", "gemini-adc"} else None
+    if quota_project:
+        return _digest("gemini-project", quota_project)
     return _digest(config.provider, str(base), config.rate_key or quota_project or config.api_key)
 
 
@@ -343,7 +347,10 @@ class _InferenceAttempt:
         # Include the complete serialized request and provider framing margin.
         input_estimate = len(json.dumps(self.request, ensure_ascii=False).encode("utf-8")) + 256
         scope = _rate_scope(self.provider.config, wire.base_url(self.provider.config))
-        self.reservation = budget.reserve(input_estimate, output_cap, provider_scope=scope)
+        self.reservation = budget.reserve(
+            input_estimate, output_cap, provider_scope=scope, project_limits=self.provider.config.project_limits,
+            prices=(self.provider.config.input_usd_per_million, self.provider.config.output_usd_per_million),
+        )
 
     def mark_sent(self) -> None:
         self.sent = True
@@ -519,6 +526,14 @@ class StructuredProvider:
                     self._budget.defer_provider(_rate_scope(self.config, base), retry or 60)
                 except BudgetDenied:
                     attempt.failure += ". Shared cooldown could not be recorded."
+            elif self._budget and (
+                isinstance(exc, (TimeoutError, httpx.TransportError))
+                or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {500, 502, 503, 504}
+            ):
+                try:
+                    self._budget.record_transient_failure(_rate_scope(self.config, base))
+                except BudgetDenied:
+                    attempt.failure += ". Circuit status could not be recorded."
             return None
         finally:
             finish(**attempt.trace_values())

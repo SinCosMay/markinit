@@ -20,7 +20,7 @@ def track_revision(task: asyncio.Task):
 
 
 @contextmanager
-def run_slot(request: Request, scope: str, run_id: str):
+def run_slot(request: Request, scope: str, run_id: str, *, coalesce=False):
     """Admit distinct research scopes concurrently, bounded across instances."""
     # Vercel supplies the transport IP through its platform-controlled header.
     visitor = request.headers.get("x-vercel-forwarded-for") or (
@@ -43,6 +43,13 @@ def run_slot(request: Request, scope: str, run_id: str):
         ).fetchone()
         if counts["total"] >= 120 or counts["visitor"] >= 12:
             raise HTTPException(429, "Run quota reached.", headers={"Retry-After": "60"})
+        active = conn.execute("""
+            SELECT r.id FROM run_lease l JOIN runs r ON r.id=l.run_id
+            WHERE l.name=? AND r.kind='research' AND r.state IN ('queued','running','complete')
+        """, (scope,)).fetchone() if coalesce else None
+        if active:
+            yield active[0]
+            return
         if conn.execute("SELECT COUNT(*) FROM run_lease").fetchone()[0] >= 3:
             raise HTTPException(503, "The research desk is at capacity. Try again shortly.",
                                 headers={"Retry-After": "10"})
@@ -56,7 +63,7 @@ def run_slot(request: Request, scope: str, run_id: str):
                                 headers={"Retry-After": "10"})
         conn.execute("INSERT INTO run_admissions(visitor) VALUES (?)", (visitor,))
     try:
-        yield
+        yield None
     finally:
         with connection() as conn:
             conn.execute("DELETE FROM run_lease WHERE name=? AND owner=?", (scope, owner))

@@ -258,6 +258,7 @@ export interface ShockResult {
 
 export interface CompanyResearch {
   run_id: string
+  provenance?: { application_commit: string; evidence_snapshot_sha256: string; created_at: string } | null
   company: Company
   market: MarketSeries | null
   evidence: Evidence[]

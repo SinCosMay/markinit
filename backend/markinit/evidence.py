@@ -149,6 +149,11 @@ def _impersonates_official_host(host: str) -> bool:
     return False
 
 
+def _official_host(host: str) -> bool:
+    canonical = host.rstrip(".").casefold()
+    return any(canonical == suffix or canonical.endswith("." + suffix) for suffix in _OFFICIAL_SUFFIXES)
+
+
 def _canonical_url(document: Document | Evidence) -> str:
     if not document.source_url:
         return ""
@@ -442,8 +447,13 @@ def _corroborate(items: dict[str, Evidence], passages: dict[str, _Passage]) -> N
         if item.kind == "submission" and item.source_url is not None:
             linked = [source for source in sources if source.status == "verified" and _primary(source)
                       and source.source_url is not None
-                      and _canonical_url(source) == _canonical_url(item)
+                      and (_canonical_url(source) == _canonical_url(item)
+                           or (source.attachment_url and str(source.attachment_url).split("#", 1)[0]
+                               == str(item.source_url).split("#", 1)[0]))
                       and source.published_at is not None]
+            if not linked and _official_host(item.source_url.host or ""):
+                _mark(items, item.id, flag="official_record_not_retrieved")
+                continue
             if linked and all(
                 source.published_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
                 != item.published_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
@@ -456,6 +466,8 @@ def _corroborate(items: dict[str, Evidence], passages: dict[str, _Passage]) -> N
         disputed = False
         for source in sources:
             if source.id == item.id or not _scope_matches(item, source):
+                continue
+            if item.kind == "submission" and item.source_url and _official_host(item.source_url.host or "") and source not in linked:
                 continue
             disputed |= compare_claims(passages[source.id].atoms, passages[item.id].atoms) == "contradicted"
             if not _supports(passages[item.id], passages[source.id]):

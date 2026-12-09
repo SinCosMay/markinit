@@ -1,7 +1,9 @@
 import { ChartNoAxesCombined } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Bar, MarketSeries } from './contracts'
-import { Empty, Panel, SourceLink, date, number, points, price, timestamp } from './ui'
+import { useResource } from './api'
+import type { Bar, Forecast, MarketSeries, Portfolio } from './contracts'
+import { PortfolioDetails, StressTable } from './PortfolioView'
+import { Empty, Panel, SourceLink, date, number, percent, points, price, timestamp } from './ui'
 
 type Range = '1M' | '3M' | '1Y' | 'All'
 const ranges: Range[] = ['1M', '3M', '1Y', 'All']
@@ -151,6 +153,10 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
 
 export default function MarketChart({ market, pending }: { market: MarketSeries | null; pending: boolean }) {
   const [range, setRange] = useState<Range>('3M')
+  const [showSynthetic, setShowSynthetic] = useState(false)
+  const synthetic = useResource<{ input: 'synthetic'; forecast: Forecast; portfolio: Portfolio }>(
+    showSynthetic && !market ? 'synthetic-demo' : null,
+  )
   const bars = useMemo(() => (market?.bars ?? []).slice().sort((a, b) => a.date.localeCompare(b.date)), [market])
   const latest = bars.at(-1)
   const visible = useMemo(() => {
@@ -177,12 +183,28 @@ export default function MarketChart({ market, pending }: { market: MarketSeries 
             <span>{market.price_type === 'adjusted_close' ? 'Adjusted close' : 'Close'} · {number(visible.length)} sessions · Through {date(latest.date)}</span>
             <SourceLink url={market.source_url} label="Market source" />
           </div>
-          <p className="market-retrieved muted">Retrieved {timestamp(market.retrieved_at)}</p>
+          <p className="market-retrieved muted">
+            Retrieved {timestamp(market.retrieved_at)} · Latest completed observation {date(latest.date)}
+            {Math.floor((Date.now() - Date.parse(latest.date)) / 86400000) > 4 ? ' · Stale snapshot' : ' · Recent snapshot'}
+          </p>
         </>
       ) : (
         <div className="no-market">
           <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'The provider returned no closing prices for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
           {market && <SourceLink url={market.source_url} label="Market source" />}
+          {!market && !pending && <div className="muted">
+            The planned Yahoo Finance snapshot requires permission for public use. <SourceLink url="https://finance.yahoo.com/" label="Yahoo Finance" />
+          </div>}
+          {!market && !pending && <button className="button secondary" type="button" aria-expanded={showSynthetic}
+            onClick={() => setShowSynthetic(value => !value)}> {showSynthetic ? 'Hide synthetic example' : 'View synthetic example'}</button>}
+          {showSynthetic && synthetic.error && <p role="status">{synthetic.error}</p>}
+          {synthetic.data && <section aria-label="Synthetic price and risk example">
+            <h3>Synthetic demonstration</h3>
+            <p>Fictional instruments and generated closing prices. These results are separate from this research run.</p>
+            <p><strong>{percent(synthetic.data.forecast.probability)}</strong> chance of fictional Example A beating its synthetic benchmark over {synthetic.data.forecast.horizon_sessions} sessions.</p>
+            <PortfolioDetails portfolio={synthetic.data.portfolio} />
+            <StressTable portfolio={synthetic.data.portfolio} />
+          </section>}
         </div>
       )}
     </Panel>

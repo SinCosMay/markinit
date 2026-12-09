@@ -4,7 +4,6 @@ import asyncio
 import hmac
 import os
 from contextlib import nullcontext
-from datetime import datetime
 from time import monotonic
 from uuid import uuid4
 
@@ -14,7 +13,7 @@ from pydantic import Field
 
 from .cloud_runs import execute as execute_cloud
 from .cloud_runs import run_slot
-from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest, utcnow
+from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest
 from .desk import Desk
 from .inference_budget import live_inference_disabled
 from .universe import COMPANIES
@@ -48,6 +47,10 @@ def budget(request: Request):
 
 def row_for(engine: Desk, run_id: str, kind: str | None = None):
     row = engine.store.get(run_id)
+    if row and row["kind"] == "research" and row["state"] == "complete" and not row["result"]:
+        source_id = engine.store.replay_source(run_id)
+        if source_id:
+            row = engine.store.get(source_id)
     if row is None or (kind and row["kind"] != kind):
         raise HTTPException(404, "Run not found.")
     return row
@@ -70,21 +73,30 @@ def health(request: Request):
 def companies():
     return list(COMPANIES.values())
 
+@router.get("/api/recorded")
+def recorded(request: Request, symbol: str | None = Query(default=None, pattern=r"^[A-Z0-9]{1,20}$")):
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
+        return None
+    engine = desk(request)
+    row = engine.store.latest(symbol, frontier=True)
+    if row is None:
+        return None
+    events = engine.store.events(row["id"])
+    models = sorted({event.inference.model for event in events
+                     if event.inference and event.inference.model and event.inference.source == "live"})
+    return {"run_id": row["id"], "symbol": row["symbol"], "executed_at": row["created_at"], "models": models}
+
 @router.post("/api/research", status_code=202)
 async def run_research(data: ResearchRequest, request: Request):
     engine = desk(request)
     symbol = data.symbol.upper()
     if symbol not in COMPANIES:
         raise HTTPException(404, "Company is outside the supported research universe.")
-    if not data.refresh and not request.app.state.settings.editable:
-        latest = engine.store.latest(symbol)
-        if (latest and latest["result"]
-                and (latest["result"].get("provenance") or {}).get("application_commit") == engine.release
-                and (utcnow() - datetime.fromisoformat(latest["created_at"])).total_seconds() < 900):
-            return {"run_id": latest["id"], "replayed": True}
     cloud = engine.store.postgres
     reservation_id = uuid4().hex if cloud else None
-    with run_slot(request, symbol, reservation_id) if cloud else nullcontext():
+    with (run_slot(request, symbol, reservation_id, coalesce=not data.refresh) if cloud else nullcontext()) as active:
+        if active:
+            return {"run_id": active, "replayed": True}
         if not cloud:
             budget(request)
         run_id = engine.store.create("research", symbol, run_id=reservation_id)
@@ -97,7 +109,8 @@ async def run_research(data: ResearchRequest, request: Request):
             await execute_cloud(engine, run_id, task)
         else:
             engine.schedule(run_id, task)
-    return {"run_id": run_id, "replayed": False}
+    source = engine.store.replay_source(run_id) if cloud else None
+    return {"run_id": source or run_id, "replayed": source is not None}
 
 @router.get("/api/research/{run_id}")
 def research_status(run_id: str, request: Request):

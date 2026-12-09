@@ -8,6 +8,8 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
+from .universe import COMPANIES
+
 Verdict = Literal["entailed", "contradicted", "insufficient"]
 
 
@@ -117,7 +119,9 @@ def normalize_quote(value: str) -> str:
 
 
 def _issuer(value: str) -> str:
-    return re.sub(r" (?:limited|ltd\.?)$", "", value.casefold()).removesuffix("'s").removesuffix("’s")
+    normalized = re.sub(r" (?:limited|ltd\.?)$", "", value.casefold()).removesuffix("'s").removesuffix("’s")
+    company = COMPANIES.get(normalized.upper())
+    return company.name.casefold() if company else normalized
 
 
 def _date(value: str) -> str | None:

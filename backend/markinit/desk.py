@@ -285,6 +285,7 @@ class Desk:
                 require_company_evidence=not (
                     allow_macro_only or os.getenv("MARKINIT_PUBLIC_MACRO_DEBATE") == "1"
                 ), priority_evidence_ids=priority_evidence_ids,
+                hold_panel=self.store.postgres,
             )
         return await deliberate(
             company, evidence, statistical, emit, configurations=configs, fresh=fresh,
@@ -298,6 +299,24 @@ class Desk:
             evidence_snapshot_sha256=sha256(dumps(rows, sort_keys=True).encode()).hexdigest(),
             created_at=self.store.get(run_id)["created_at"],
         )
+
+    def research_fingerprint(self, symbol, evidence, markets):
+        profiles = self.settings.view(allow_local=False)
+        return sha256(dumps({
+            "symbol": symbol, "analysis": self.release,
+            "default_model": profiles["default"], "roles": profiles["roles"],
+            "connected": sorted(entry["id"] for entry in profiles["providers"] if entry["connected"]),
+            "gemini_projects": [
+                os.getenv("MARKINIT_GEMINI_PROJECT"), os.getenv("MARKINIT_GEMINI_FALLBACK_PROJECT"),
+                bool(os.getenv("MARKINIT_GEMINI_FALLBACK_API_KEY")),
+            ],
+            "evidence": sorted(
+                (item.id, item.content_hash, item.credibility, tuple(sorted(item.corroborates)))
+                for item in evidence if item.status == "verified" and item.kind != "submission"
+            ),
+            "market": {key: series.model_dump(mode="json", exclude={"retrieved_at"})
+                       for key, series in markets.items()},
+        }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     async def research(self, run_id: str, symbol: str, refresh: bool):
         company = COMPANIES[symbol]
@@ -344,12 +363,21 @@ class Desk:
             for ticker in COMPANIES
         }
         current = forecasts[symbol]
+        reuse = bool(self.store.postgres and self.settings and not self.settings.editable)
         await emit(RunEvent(
             stage="forecast", actor="quant", state="complete" if current.probability is not None else "degraded",
             message="Walk-forward baseline evaluated." if current.probability is not None
                     else "A statistical forecast could not be issued with the available market history.",
         ))
         for attempt in range(2):
+            fingerprint = self.research_fingerprint(symbol, admitted, market) if reuse else None
+            if fingerprint and (previous := self.store.cached_research(fingerprint)):
+                self.store.remember_replay(run_id, previous)
+                await emit(RunEvent(
+                    stage="replay", actor="desk", state="complete",
+                    message="Reused a completed analysis with the same sources, prices and model configuration.",
+                ))
+                return
             debate = await self.debate(company, admitted, current, emit, fresh=refresh, run_id=run_id)
             async with self.lineage_transaction():
                 latest = self.store.canonical(symbol)
@@ -379,6 +407,7 @@ class Desk:
                 self.store.complete(
                     run_id, payload, graph, current, self.used_evidence(debate, latest),
                     {market_node_id(series): series for series in market.values()},
+                    fingerprint=fingerprint if debate.thesis.mode in {"frontier", "replayed"} else None,
                 )
                 return
 

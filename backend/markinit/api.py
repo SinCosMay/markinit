@@ -15,6 +15,8 @@ from .research_api import router as research_router
 from .settings import ProviderSettings
 from .settings_api import router as settings_router
 from .store import Store
+from .synthetic_demo import router as demo_router
+from .voice import router as voice_router
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,7 +51,7 @@ async def response_headers(request: Request, call_next):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
-            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            "media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
@@ -107,6 +109,8 @@ def create_app(db_path: str | None = None, static_path: Path | None = None) -> F
             return await call_next(request)
 
     app.include_router(research_router)
+    app.include_router(demo_router)
+    app.include_router(voice_router)
 
     mount_frontend(app, static_path or ROOT / "frontend" / "dist")
     return app

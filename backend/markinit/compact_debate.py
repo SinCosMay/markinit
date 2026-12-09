@@ -34,7 +34,7 @@ from .debate import (
     deliberate,
 )
 from .evidence import contains_instruction
-from .inference_budget import InferenceBudget
+from .inference_budget import BudgetDenied, InferenceBudget
 from .provider import ProviderConfig, StructuredProvider
 
 _ROLES = ("bull", "bear", "skeptic")
@@ -201,6 +201,8 @@ class _CompactPanel:
         self.issuer_ids = [key for key, card in registry.items() if company.symbol in card.evidence.symbols]
         self.messages: list[Argument] = []
         self.traces: list[InferenceTrace] = []
+        self._switched: set[ProviderConfig] = set()
+        self._retry_used = False
         self.statistic_en, self.statistic_hi = _forecast_statement(forecast)
 
     def cards(self, ids: Sequence[str]) -> dict:
@@ -236,7 +238,8 @@ class _CompactPanel:
         ))
 
     async def call(self, clients, role, task, schema, data, ids):
-        provider = clients.get(self.configs[role])
+        config = self.configs[role]
+        provider = clients.get(config.fallback if config and config in self._switched else config)
         audit: list[InferenceTrace] = []
         if provider is None:
             trace = InferenceTrace(source="fallback", failure="No configured model connection")
@@ -247,13 +250,27 @@ class _CompactPanel:
             _validate_reply(answer, ids)
 
         scope = "issuer/macro" if self.issuer_ids else "macro only; no company-specific facts"
-        response = await provider.resolve(
-            f"{_PROMPT} {task}", {
-                "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
-            } | data,
-            schema, validate, record=audit.append,
-        )
+        arguments = {
+            "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
+        } | data
+        response = await provider.resolve(f"{_PROMPT} {task}", arguments, schema, validate, record=audit.append)
         trace = audit[-1]
+        transient = (trace.failure or "").startswith((
+            "Provider returned HTTP 429", "Provider returned HTTP 500", "Provider returned HTTP 502",
+            "Provider returned HTTP 503", "Provider returned HTTP 504", "Provider deadline exceeded",
+            "Provider connection failed", "Provider is in a shared", "Gemini project admission limit",
+            "Provider is cooling down",
+        ))
+        if (config and config.fallback and provider is clients[config] and response is None
+                and transient and not self._retry_used and config.fallback in clients):
+            self._retry_used = True
+            self._switched.add(config)
+            await self.emit(RunEvent(actor=role, stage="provider", state="degraded",
+                                    message="Primary project unavailable. Continuing on the configured fallback.", inference=trace))
+            response = await clients[config.fallback].resolve(
+                f"{_PROMPT} {task}", arguments, schema, validate, record=audit.append,
+            )
+            trace = audit[-1]
         self.traces.append(trace)
         return response, trace
 
@@ -388,15 +405,17 @@ class _CompactPanel:
             mode=_inference_mode(self.traces),
         )
 
-    async def run(self, budget, provider_factory) -> Debate:
+    async def run(self, budget, provider_factory, *, adaptive=True) -> Debate:
         quant = self.create("quant", 1, _stance(self.forecast.probability), self.statistic_en, ())
         await self.add(quant, "forecast")
         async with AsyncExitStack() as stack:
+            profiles = {config for config in self.configs.values() if config}
+            profiles.update(config.fallback for config in tuple(profiles) if config.fallback)
             clients = {
                 config: await stack.enter_async_context(provider_factory(
                     replace(config, max_output_tokens=min(config.max_output_tokens, 256)), budget=budget,
                 ))
-                for config in set(self.configs.values()) if config
+                for config in profiles
             }
             openings = dict(zip(
                 _ROLES, await asyncio.gather(*(self.opening(clients, role) for role in _ROLES)), strict=True,
@@ -408,7 +427,8 @@ class _CompactPanel:
                 await self.rebut(clients, role, openings[role], openings[peer])
                 for role, peer in zip(_ROLES, peers, strict=True)
             ]
-            await self.followup(clients, finalists)
+            if adaptive:
+                await self.followup(clients, finalists)
             thesis = await self.judgment(clients, finalists, quant)
             snapshots = [client.snapshot() for client in clients.values()]
         return Debate(arguments=self.messages, metrics=_combined_metrics(snapshots), thesis=thesis)
@@ -420,6 +440,7 @@ async def deliberate_compact(
     configurations: dict[str, ProviderConfig | None], budget: InferenceBudget | None = None,
     require_company_evidence: bool = False, provider_factory=StructuredProvider,
     priority_evidence_ids: frozenset[str] = frozenset(),
+    hold_panel: bool = False,
 ) -> Debate:
     """Three openings, three directed responses, and one evidence-weighted judge.
 
@@ -438,4 +459,14 @@ async def deliberate_compact(
         await emit(RunEvent(actor="desk", stage="inference", state="degraded",
                             message="No bounded company-specific evidence is available; model calls skipped."))
         return await deliberate(company, evidence, forecast, emit, configurations={}, priority_evidence_ids=priority_evidence_ids)
-    return await _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids).run(budget, provider_factory)
+    panel = _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids)
+    if hold_panel and budget:
+        try:
+            with budget.panel(requests=8 if any(config and config.fallback for config in configs.values()) else 7):
+                return await panel.run(budget, provider_factory, adaptive=False)
+        except BudgetDenied as exc:
+            await emit(RunEvent(actor="desk", stage="inference", state="degraded",
+                                message=f"Full public panel unavailable. {exc}"))
+            return await deliberate(company, evidence, forecast, emit, configurations={},
+                                    priority_evidence_ids=priority_evidence_ids)
+    return await panel.run(budget, provider_factory)

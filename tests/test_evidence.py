@@ -274,10 +274,15 @@ def test_two_outlets_must_have_independent_coverage(monkeypatch):
     assert copy[-1].status == "unverified"
     assert sum("syndicated" in row.flags for row in copy) == 1
 
-    independent = evidence.assess([*reports(PASSAGE.replace("500 crore", "5 billion")), submission()], []).evidence
+    independent = evidence.assess([
+        *reports(PASSAGE.replace("500 crore", "5 billion")), submission(source_url=None),
+    ], []).evidence
     assert [row.status for row in independent] == ["verified", "verified", "verified"]
     assert set(independent[-1].corroborates) == {row.id for row in independent[:2]}
     assert independent[0].corroborates == [independent[1].id]
+    claimed_official = evidence.assess([*reports(PASSAGE.replace("500 crore", "5 billion")), submission()], []).evidence
+    assert claimed_official[-1].status == "unverified"
+    assert "official_record_not_retrieved" in claimed_official[-1].flags
 
 
 def test_numeric_contradictions_respect_reporting_period_and_basis(monkeypatch):

@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
+from math import isfinite
 from pathlib import Path
 from uuid import uuid4
 
@@ -62,6 +63,15 @@ def initialize_inference_ledger(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS inference_reservations_day ON inference_reservations(day);
         CREATE INDEX IF NOT EXISTS inference_reservations_run ON inference_reservations(run_id);
         CREATE TABLE IF NOT EXISTS inference_cooldowns (scope TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL);
+        CREATE TABLE IF NOT EXISTS inference_panels (
+            run_id TEXT PRIMARY KEY, day TEXT NOT NULL, requests INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, expires DOUBLE PRECISION NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS inference_project_usage (
+            reservation_id BIGINT PRIMARY KEY, scope TEXT NOT NULL, at DOUBLE PRECISION NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS inference_project_scope ON inference_project_usage(scope, at);
+        CREATE TABLE IF NOT EXISTS inference_breaker (scope TEXT NOT NULL, at DOUBLE PRECISION NOT NULL);
     """)
 
 
@@ -100,6 +110,8 @@ class InferenceBudget:
         self._limits = limits
         self._run_id = run_id or uuid4().hex
         self._failure: str | None = None
+        self._has_panel = False
+        self._price_ceiling: float | None = None
 
     @classmethod
     def from_env(cls, database_path: str | Path, *, run_id: str | None = None) -> "InferenceBudget":
@@ -111,6 +123,13 @@ class InferenceBudget:
                 if (value := os.getenv(f"MARKINIT_INFERENCE_{item.name.upper()}")) is not None
             }
             budget._limits = InferenceLimits(**configured)
+            if cost := os.getenv("MARKINIT_INFERENCE_DAILY_MICROUSD"):
+                ceiling = float(os.getenv("MARKINIT_INFERENCE_MICROUSD_PER_TOKEN_CEILING", "0"))
+                if not isfinite(ceiling) or ceiling <= 0 or int(cost) < 0:
+                    raise ValueError("Invalid spending budget")
+                budget._price_ceiling = ceiling
+                available = min(budget._limits.max_total_tokens_per_day, int(int(cost) / ceiling))
+                budget._limits = InferenceLimits(**(configured | {"max_total_tokens_per_day": available}))
         except ValueError:
             budget._failure = "Invalid MARKINIT_INFERENCE budget configuration"
         return budget
@@ -148,21 +167,85 @@ class InferenceBudget:
             if used + additional > cap:
                 raise BudgetDenied(f"Inference {dimension} budget exhausted for this {period}")
 
+    @staticmethod
+    def _cooldown_provider(conn, scope, now, seconds):
+        conn.execute("DELETE FROM inference_cooldowns WHERE expires <= ?", (now,))
+        conn.execute("""
+            INSERT INTO inference_cooldowns(scope, expires) VALUES (?, ?)
+            ON CONFLICT(scope) DO UPDATE SET expires=excluded.expires
+            WHERE excluded.expires > inference_cooldowns.expires
+        """, (scope, now + min(86_400, max(60, seconds))))
+
     def defer_provider(self, scope: str, seconds: float) -> None:
         now = datetime.now(UTC).timestamp()
         with self._transaction() as conn:
-            conn.execute("DELETE FROM inference_cooldowns WHERE expires <= ?", (now,))
-            conn.execute("""
-                INSERT INTO inference_cooldowns(scope, expires) VALUES (?, ?)
-                ON CONFLICT(scope) DO UPDATE SET expires=excluded.expires
-                WHERE excluded.expires > inference_cooldowns.expires
-            """, (scope, now + min(86_400, max(60, seconds))))
+            self._cooldown_provider(conn, scope, now, seconds)
 
-    def reserve(self, input_tokens: int, output_tokens: int, *, provider_scope: str | None = None) -> InferenceReservation:
+    def record_transient_failure(self, scope: str):
+        with self._transaction() as conn:
+            now = datetime.now(UTC).timestamp()
+            conn.execute("DELETE FROM inference_breaker WHERE at<?", (now - 60,))
+            conn.execute("INSERT INTO inference_breaker VALUES (?, ?)", (scope, now))
+            if conn.execute("SELECT COUNT(*) FROM inference_breaker WHERE scope=?", (scope,)).fetchone()[0] >= 3:
+                self._cooldown_provider(conn, scope, now, 60)
+
+    def _daily(self, conn, day: str, *, reserve_for_others: bool) -> tuple[int, int, int, int]:
+        requests, inputs, outputs, overrun = conn.execute(_TOTALS + " WHERE day=?", (day,)).fetchone()
+        if reserve_for_others:
+            for run_id, want_requests, want_input, want_output in conn.execute("""
+                SELECT run_id, requests, input_tokens, output_tokens FROM inference_panels
+                WHERE day=? AND run_id!=? AND expires>?
+            """, (day, self._run_id, datetime.now(UTC).timestamp())).fetchall():
+                have_requests, have_input, have_output, _ = conn.execute(
+                    _TOTALS + " WHERE day=? AND run_id=?", (day, run_id),
+                ).fetchone()
+                requests += max(0, want_requests - have_requests)
+                inputs += max(0, want_input - have_input)
+                outputs += max(0, want_output - have_output)
+        return requests, inputs, outputs, overrun
+
+    def _daily_limits(self) -> tuple[int, int, int, int]:
+        limits = self._limits
+        return (limits.max_requests_per_day, limits.max_input_tokens_per_day,
+                limits.max_output_tokens_per_day, limits.max_total_tokens_per_day)
+
+    @contextmanager
+    def panel(self, requests: int = 7, output_cap: int = 256):
+        """Hold the whole public debate against the shared daily budget."""
+        if live_inference_disabled():
+            raise BudgetDenied(INFERENCE_PAUSED)
+        limits = self._limits
+        output = requests * output_cap
+        input_tokens = min(limits.max_input_tokens_per_run, limits.max_total_tokens_per_run - output)
+        if requests > limits.max_requests_per_run or output > limits.max_output_tokens_per_run or input_tokens <= 0:
+            raise BudgetDenied("Run budget cannot fit a full research panel")
+        with self._transaction() as conn:
+            now = datetime.now(UTC)
+            day = now.date().isoformat()
+            conn.execute("DELETE FROM inference_panels WHERE expires<=?", (now.timestamp(),))
+            if conn.execute(_TOTALS + " WHERE run_id=?", (self._run_id,)).fetchone()[0]:
+                raise BudgetDenied("A full panel has already been attempted for this research run")
+            self._check(self._daily(conn, day, reserve_for_others=True), self._daily_limits(),
+                        (requests, input_tokens, output), "UTC day")
+            conn.execute("INSERT INTO inference_panels VALUES (?, ?, ?, ?, ?, ?)",
+                         (self._run_id, day, requests, input_tokens, output, now.timestamp() + 140))
+        try:
+            self._has_panel = True
+            yield
+        finally:
+            self._has_panel = False
+            with self._transaction() as conn:
+                conn.execute("DELETE FROM inference_panels WHERE run_id=?", (self._run_id,))
+
+    def reserve(self, input_tokens: int, output_tokens: int, *, provider_scope: str | None = None,
+                project_limits: tuple[int, int, int] | None = None,
+                prices: tuple[float | None, float | None] = (None, None)) -> InferenceReservation:
         if live_inference_disabled():
             raise BudgetDenied(INFERENCE_PAUSED)
         if type(input_tokens) is not int or type(output_tokens) is not int or min(input_tokens, output_tokens) < 1:
             raise BudgetDenied("Inference requires positive input and output token reservations")
+        if self._price_ceiling is not None and any(price is None or price > self._price_ceiling for price in prices):
+            raise BudgetDenied("Model pricing is outside the configured spending ceiling")
         limits = self._limits
         request = (1, input_tokens, output_tokens)
         with self._transaction() as conn:
@@ -171,19 +254,37 @@ class InferenceBudget:
                 (provider_scope, datetime.now(UTC).timestamp()),
             ).fetchone():
                 raise BudgetDenied("Provider is in a shared rate-limit cooldown")
-            day = datetime.now(UTC).date().isoformat()
-            self._check(
-                conn.execute(_TOTALS + " WHERE run_id = ?", (self._run_id,)).fetchone(),
-                (limits.max_requests_per_run, limits.max_input_tokens_per_run, limits.max_output_tokens_per_run,
-                 limits.max_total_tokens_per_run),
-                request, "run",
-            )
-            self._check(
-                conn.execute(_TOTALS + " WHERE day = ?", (day,)).fetchone(),
-                (limits.max_requests_per_day, limits.max_input_tokens_per_day, limits.max_output_tokens_per_day,
-                 limits.max_total_tokens_per_day),
-                request, "UTC day",
-            )
+            now = datetime.now(UTC)
+            day = now.date().isoformat()
+            if project_limits and provider_scope:
+                rpm, tpm, rpd = project_limits
+                recent = conn.execute("""
+                    SELECT COUNT(*), COALESCE(SUM(CASE
+                        WHEN actual_input IS NOT NULL AND actual_output IS NOT NULL THEN actual_input
+                        ELSE MAX(reserved_input, COALESCE(actual_input, 0))
+                    END), 0)
+                    FROM inference_project_usage p JOIN inference_reservations r ON p.reservation_id=r.id
+                    WHERE p.scope=? AND p.at>?
+                """, (provider_scope, now.timestamp() - 60)).fetchone()
+                daily = conn.execute("""
+                    SELECT COUNT(*) FROM inference_project_usage
+                    WHERE scope=? AND at>?
+                """, (provider_scope, now.timestamp() - 86_400)).fetchone()[0]
+                if recent[0] >= rpm or recent[1] + input_tokens > tpm or daily >= rpd:
+                    raise BudgetDenied("Gemini project admission limit reached")
+            panel = conn.execute("""
+                SELECT day, requests, input_tokens, output_tokens, expires FROM inference_panels WHERE run_id=?
+            """, (self._run_id,)).fetchone()
+            caps = (limits.max_requests_per_run, limits.max_input_tokens_per_run,
+                    limits.max_output_tokens_per_run, limits.max_total_tokens_per_run)
+            if self._has_panel and not panel:
+                raise BudgetDenied("Panel reservation has expired")
+            if panel:
+                if panel[0] != day or panel[4] <= datetime.now(UTC).timestamp():
+                    raise BudgetDenied("Panel reservation has expired")
+                caps = (panel[1], panel[2], panel[3], panel[2] + panel[3])
+            self._check(conn.execute(_TOTALS + " WHERE run_id=?", (self._run_id,)).fetchone(), caps, request, "run")
+            self._check(self._daily(conn, day, reserve_for_others=True), self._daily_limits(), request, "UTC day")
             sql = """INSERT INTO inference_reservations (day, run_id, reserved_input, reserved_output)
                      VALUES (?, ?, ?, ?)"""
             row = conn.execute(
@@ -191,6 +292,10 @@ class InferenceBudget:
                 (day, self._run_id, input_tokens, output_tokens),
             )
             identifier = row.fetchone()[0] if self._postgres else row.lastrowid
+            if provider_scope and project_limits:
+                conn.execute("DELETE FROM inference_project_usage WHERE at<?", (now.timestamp() - 86_400,))
+                conn.execute("INSERT INTO inference_project_usage VALUES (?, ?, ?)",
+                             (identifier, provider_scope, now.timestamp()))
             return InferenceReservation(identifier, input_tokens, output_tokens)
 
     def settle(

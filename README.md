@@ -6,7 +6,7 @@ This is educational research and simulated allocation. Model output and historic
 
 The public demo uses Vercel, Neon PostgreSQL, and RBI sources. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. Public price history remains unavailable pending a source cleared for public forecasts and paper portfolios. [Open Markinit](https://markinit.vercel.app) · [Deployment details](docs/VERCEL_DEPLOYMENT.md)
 
-The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation.
+The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens a completed recorded panel without starting inference. The price-history panel offers a separate fictional example when public market data is unavailable.
 
 ## Chosen vertical and problem statement
 
@@ -84,7 +84,7 @@ docker run --rm -p 127.0.0.1:8000:8000 -e MARKINIT_PUBLIC_DEPLOYMENT=1 -v markin
 
 Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. A database-backed global writer lease serializes research and shock runs; concurrent submissions can receive a retryable 503. Database-backed rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. No public inference credential or authorized price snapshot is bundled.
 
-The deployed homepage, JavaScript, health and company APIs returned HTTP 200; a TCS research POST returned HTTP 202 and its stored result was subsequently retrieved as complete. The existing SQLite regression suite passed 219 tests after porting. The complete cloud shock path and distributed behavior under concurrent load have not yet been independently validated. See [deployment details](docs/VERCEL_DEPLOYMENT.md).
+The public desk uses Neon to retain results, evidence and inference accounting. It can run three distinct company scopes concurrently and reuse completed panels when the admitted evidence, market histories, model configuration and analysis version match. Opening a saved run sends only read requests. [Deployment details](docs/VERCEL_DEPLOYMENT.md) · [Production measurements](docs/FINAL_VERIFICATION.md)
 
 ### Container deployment
 
@@ -107,7 +107,7 @@ Place the container behind an HTTPS reverse proxy. Use one application worker an
 .venv/bin/python scripts/evaluate.py --url http://127.0.0.1:8000 --symbol RELIANCE
 ```
 
-The offline suite (219 passing tests in the latest local checkpoint) uses explicit synthetic cases and mocked provider responses. The fresh private audit fetched seven NSE notices, eight RBI releases and 1,236 daily Reliance bars, passed 75/75 controlled source checks and four end-to-end shock checks. The compact protocol used 3,937 estimated tokens in a seven-call offline replay versus 56,975 for V1 (93.1% reduction); live compact usage and general semantic accuracy are unvalidated. [Fresh-source results](docs/LIVE_RESEARCH_VALIDATION.md). The HTTP script exercises live research, evidence and shock endpoints and measures wall time. Independent intake scores, citation entailment, the forecasting comparison, and instructions for the sealed ablation are in the depth report. [Evaluation](docs/EVALUATION.md) · [Depth results](docs/DEPTH_EVALUATION.md)
+The offline suite uses synthetic cases and mocked provider responses. The private audit fetched seven NSE notices, eight RBI releases and 1,236 daily Reliance bars, passed 75/75 controlled source checks and four end-to-end shock checks. Production Gemini usage, responses and failures are linked in the verification report. General semantic accuracy and forecasting gains remain unestablished. [Production measurements](docs/FINAL_VERIFICATION.md) · [Private audit](docs/LIVE_RESEARCH_VALIDATION.md) · [Evaluation](docs/EVALUATION.md)
 
 ## Limitations and development disclosure
 
@@ -118,7 +118,7 @@ The offline suite (219 passing tests in the latest local checkpoint) uses explic
 
 ## Automated quality checks
 
-The [quality workflow](.github/workflows/quality.yml) runs backend tests with statement and branch coverage, Ruff lint checks, Bandit static security analysis, Python dependency auditing, and the frontend production build and npm audit. The first submitted commit passed 200 tests in CI with 88% combined coverage; its Python dependency audit identified an outdated cryptography dependency. The subsequent local quality checkpoint passed 206 tests with 88% combined coverage, the expanded Ruff configuration, and the dependency audit (no known vulnerabilities reported). Bandit reported zero findings at medium-or-higher severity and confidence. The frontend build and npm audit passed on the first submitted commit; frontend source is unchanged in this checkpoint. The next local checkpoint passed 219 tests with 89% combined coverage and zero configured Ruff findings. Its Bandit scan again reported zero medium-or-higher severity and confidence findings. The seven-call archived replay remained at 3,937 estimated tokens. These checks do not establish forecasting accuracy, complete security, accessibility compliance, or live inference quality. See [shock and quality validation](docs/SHOCK_REVISION_VALIDATION.md).
+The [quality workflow](.github/workflows/quality.yml) runs backend tests including a disposable PostgreSQL service, statement and branch coverage, Ruff, Bandit, Python dependency auditing, the frontend production build and npm auditing. See the workflow artifacts for the exact commit's test counts and coverage.
 
 ### Reverse-proxy run admission
 

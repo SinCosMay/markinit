@@ -1,0 +1,148 @@
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from markinit import voice
+from markinit.api import create_app
+from markinit.contracts import InferenceTrace, RunEvent
+from markinit.inference_budget import BudgetDenied, InferenceBudget, InferenceLimits
+from markinit.store import Store
+
+from scripts import yahoo_snapshots
+
+
+class DailyFrame:
+    def __init__(self, last, *, count=1_820):
+        self.last = last
+        self.count = count
+
+    def iterrows(self):
+        for index in range(self.count):
+            day = self.last - timedelta(days=self.count - index - 1)
+            if day.weekday() < 5:
+                yield day, {"Adj Close": 100.0 + index / 100, "Volume": 20}
+
+
+def test_yahoo_snapshot_batch_keeps_every_previous_file_on_failure(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 9, 17, 45, tzinfo=yahoo_snapshots.IST)
+    monkeypatch.setattr(yahoo_snapshots, "utcnow", lambda: now)
+
+    def fetch(symbol):
+        ticker = "^NSEI" if symbol == "^NSEI" else symbol + ".NS"
+        return DailyFrame(now), {"symbol": ticker, "currency": "INR", "exchangeTimezoneName": "Asia/Kolkata"}
+
+    assert yahoo_snapshots.generate(tmp_path, fetch) == {"changed": True, "session": "2026-12-09", "symbols": 7}
+    first = {file.name: file.read_bytes() for file in tmp_path.glob("*.json")}
+    assert set(first) == {f"{symbol}.json" for symbol in yahoo_snapshots.SYMBOLS}
+    assert not yahoo_snapshots.generate(tmp_path, fetch)["changed"]
+    sample = json.loads(first["RELIANCE.json"])
+    assert len(sample["bars"]) >= 1_000 and sample["price_type"] == "adjusted_close"
+    assert sample["bars"][-1]["date"] == "2026-12-09"
+
+    def damaged(symbol):
+        frame, meta = fetch(symbol)
+        return (DailyFrame(now, count=30) if symbol == "TCS" else frame), meta
+
+    with pytest.raises(ValueError, match="incomplete"):
+        yahoo_snapshots.generate(tmp_path, damaged)
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("*.json")} == first
+
+    with pytest.raises(ValueError, match="instrument"):
+        yahoo_snapshots.convert("TCS", DailyFrame(now), {"currency": "USD"}, now)
+    preclose = now.replace(hour=14)
+    frame, meta = fetch("TCS")
+    series = yahoo_snapshots.convert("TCS", frame, meta, preclose)
+    assert series.bars[-1].date.isoformat() == "2026-12-08"
+
+
+def test_panel_holds_judge_capacity_across_independent_ledgers(tmp_path):
+    store = Store(str(tmp_path / "desk.sqlite"))
+    caps = InferenceLimits(max_requests_per_day=8, max_total_tokens_per_day=12_000)
+    first = InferenceBudget(store.path, caps, run_id="selected")
+    second = InferenceBudget(store.path, caps, run_id="other")
+    with first.panel():
+        for _ in range(6):
+            reservation = first.reserve(300, 100)
+            first.settle(reservation, 200, 50)
+        with pytest.raises(BudgetDenied, match="request"), second.panel():
+            pytest.fail("second panel should have been held")
+        second.reserve(100, 100)
+        with pytest.raises(BudgetDenied, match="request"):
+            second.reserve(100, 100)
+        judge = first.reserve(300, 100)
+        first.settle(judge, 200, 50)
+    with pytest.raises(BudgetDenied, match="already been attempted"), first.panel():
+        pytest.fail("restarted panel should have been held")
+
+
+def test_project_admission_circuit_and_spending_are_shared(monkeypatch, tmp_path):
+    store = Store(str(tmp_path / "desk.sqlite"))
+    left = InferenceBudget.from_env(store.path, run_id="gemini-a")
+    right = InferenceBudget.from_env(store.path, run_id="gemini-b")
+    left.reserve(10, 10, provider_scope="same-project", project_limits=(1, 100, 3))
+    with pytest.raises(BudgetDenied, match="project"):
+        right.reserve(10, 10, provider_scope="same-project", project_limits=(1, 100, 3))
+    for _ in range(3):
+        left.record_transient_failure("primary")
+    with pytest.raises(BudgetDenied, match="cooldown"):
+        right.reserve(10, 10, provider_scope="primary")
+    assert right.reserve(10, 10, provider_scope="distinct").output_tokens == 10
+    monkeypatch.setenv("MARKINIT_INFERENCE_DAILY_MICROUSD", "100")
+    monkeypatch.setenv("MARKINIT_INFERENCE_MICROUSD_PER_TOKEN_CEILING", "2")
+    priced = InferenceBudget.from_env(store.path)
+    with pytest.raises(BudgetDenied, match="pricing"):
+        priced.reserve(1, 1, prices=(0.1, 3))
+    with pytest.raises(BudgetDenied, match="total token"):
+        priced.reserve(10, 10, prices=(0.1, 1))
+
+
+def archive_run(store, mode="frontier"):
+    identifier = store.create("research", "TCS")
+    with store.connect() as conn:
+        conn.execute("UPDATE runs SET state='complete', result=? WHERE id=?", (json.dumps({
+            "debate": {"thesis": {"mode": mode, "explanation_en": "Recorded English explanation.",
+                                  "explanation_hi": "रिकॉर्ड किया गया विवरण।"}},
+        }), identifier))
+    store.event(identifier, RunEvent(stage="judge", actor="judge", state="complete", message="Fixture",
+                                     inference=InferenceTrace(source="live", model="fixture-model")))
+    return identifier
+
+
+def test_recorded_opening_and_voice_are_independent_of_inference(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.delenv("MARKINIT_DEEPGRAM_API_KEY", raising=False)
+    calls = []
+
+    async def speech(text, selected, key):
+        assert key == "synthetic-test-key"
+        calls.append((text, selected))
+        return b"mock audio"
+
+    monkeypatch.setattr(voice, "synthesize", speech)
+    with TestClient(create_app(str(tmp_path / "desk.sqlite"))) as client:
+        assert client.get("/api/recorded").json() is None
+        store = client.app.state.desk.store
+        identifier = archive_run(store)
+        archive_run(store, "mixed")
+        endpoint = f"/api/voice/research/{identifier}/en"
+        assert client.get("/api/recorded").json()["run_id"] == identifier
+        assert client.get("/api/recorded?symbol=INFY").json() is None
+        assert client.get("/api/recorded").json()["models"] == ["fixture-model"]
+        assert client.get("/api/voice/languages").json() == []
+        assert client.post(endpoint, json={}).status_code == 503
+        monkeypatch.setenv("MARKINIT_DEEPGRAM_API_KEY", "synthetic-test-key")
+        monkeypatch.setenv("MARKINIT_DEEPGRAM_VERIFIED_LANGUAGES", "en")
+        assert client.get("/api/voice/languages").json() == ["en"]
+        first = client.post(endpoint, json={})
+        second = client.post(endpoint, json={})
+        assert first.headers["content-type"] == "audio/mpeg"
+        assert first.content == second.content == b"mock audio"
+        assert calls == [("Recorded English explanation.", "flux-deepak-en")]
+        assert client.post(f"/api/voice/research/{identifier}/hi", json={}).status_code == 503
+        example = client.get("/api/synthetic-demo").json()
+        assert example["input"] == "synthetic"
+        assert example["forecast"]["probability"] is not None
+        assert example["portfolio"]["positions"] and example["portfolio"]["stress"]
+        assert store.latest_market("DEMOA") is None
