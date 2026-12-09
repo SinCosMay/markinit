@@ -38,7 +38,7 @@ The user selects an Indian equity, reviews a source-grounded thesis and a paper 
 - An authorized model connection is optional for local deterministic operation and required for independent model deliberation. No specific proprietary model is mandatory. No judge needs to share their credentials with the developer.
 - Source attestation establishes provenance, not universal truth. Unsupported paraphrases are withheld rather than presented as verified facts. A model interpretation is not a verified atomic assertion.
 - Forecasts are relative to the configured benchmark over 20 common trading sessions. Historical performance is not a guarantee. Risk calculations are paper-only and cannot place real orders.
-- The public V1 demo is intentionally distinct from the latest source release. Private market-data snapshots and credentials are excluded. The updated source is the Round 1 submission.
+- The historical V1 and Round 1 submissions are separate checkpoints. Public production identifies its deployed commit at `/api/health`. Price snapshots are staged outside Git, and credentials remain server-side.
 
 ## Run locally
 
@@ -82,7 +82,7 @@ docker run --rm -p 127.0.0.1:8000:8000 -e MARKINIT_PUBLIC_DEPLOYMENT=1 -v markin
 
 ### Vercel deployment
 
-Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. A database-backed global writer lease serializes research and shock runs; concurrent submissions can receive a retryable 503. Database-backed rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. No public inference credential or authorized price snapshot is bundled.
+Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. Database-backed leases, rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. The Yahoo refresh stages approved build inputs outside the repository. The production Gemini key is a server environment secret.
 
 The public desk uses Neon to retain results, evidence and inference accounting. It can run three distinct company scopes concurrently and reuse completed panels when the admitted evidence, market histories, model configuration and analysis version match. Opening a saved run sends only read requests. [Deployment details](docs/VERCEL_DEPLOYMENT.md) · [Production measurements](docs/FINAL_VERIFICATION.md)
 
@@ -96,7 +96,7 @@ Place the container behind an HTTPS reverse proxy. Use one application worker an
 2. Three independent model analysts publish openings and directed peer challenges, combining challenge and revision in one response. A separate judge weighs source credibility, independence and factual support. The routine compact protocol uses seven calls, with an optional targeted follow-up, within the shared inference budget. The model receives data and has no tools. Local code checks every quote against a verified passage.
 3. The forecast estimates the probability that a stock beats its stated benchmark over 20 common trading sessions. Non-overlapping walk-forward windows produce a Brier score, a rolling reference score and observed calibration, where data permits.
 4. Paper positions are long-only, with a 20% position cap and a 35% sector cap. The ledger uses the recorded positions from the previous mark. A 10% drawdown moves the next allocation to cash. The risk dashboard reports market and sector stresses.
-5. A shock checks independently retrieved evidence. A unique recent primary publication can establish missing publication metadata for a text-only submission. Corroborated source passages, rather than the raw user text, receive priority in deliberation. Verified new events can trigger a forecast recomputation from newer comparable market observations; incomplete common-session inputs prevent a portfolio rebalance. Explicit hypothetical returns affect only isolated stress calculations. Evidence revisions invalidate dependent graph nodes and schedule revised research.
+5. A shock checks independently retrieved evidence. A unique recent primary publication can establish missing publication metadata for a text-only submission. Corroborated source passages, rather than the raw user text, receive priority in deliberation. Verified new events can trigger a forecast recomputation from newer comparable market observations; incomplete common-session inputs prevent a portfolio rebalance. When released prices are available, a verified RBI decision can show the observed close-to-close comparison while retaining the statistical baseline. Explicit hypothetical returns affect only isolated stress calculations. Evidence revisions invalidate dependent graph nodes and schedule revised research.
 
 [Architecture and contracts](docs/ARCHITECTURE.md) · [Progress tracker](PROGRESS.md)
 
@@ -112,8 +112,8 @@ The offline suite uses synthetic cases and mocked provider responses. The privat
 ## Limitations and development disclosure
 
 - Forecasts use price returns. Unadjusted closes can include split or dividend effects. Historical validation has few independent windows, and calibration can drift.
-- Corroboration is conservative. All 14 legitimate non-verbatim submissions were withheld on the independent sealed corpus. News summaries and exchange excerpts cover only the supplied text.
-- An authorized ChatGPT account completed the full local RELIANCE panel. The public demo retains deterministic fallback while a public project inference credential is unavailable. See the depth report for account-specific metering and remaining evaluation limitations.
+- Corroboration is conservative. The previous independent 48-case evaluation withheld all 18 supported submissions, as well as all 30 unsupported ones. Reviewed official-source patterns and their limits are covered by the open verification suite. News summaries and exchange excerpts cover the supplied text.
+- An authorized ChatGPT account completed the local RELIANCE panel. Public inference uses Gemini 3.1 Flash-Lite with a durable daily budget. The results label shows when inference is recorded, fully live, mixed or deterministic. [Production measurements](docs/FINAL_VERIFICATION.md)
 - New application code was written for the hackathon with OpenAI Codex in T3 Code and ChatGPT (GPT-6.2) assisted development directly on Arch after Codex quota was exhausted. Implementation and review ran in separate worktrees. Standard open-source dependencies are described in the package manifests.
 
 ## Automated quality checks

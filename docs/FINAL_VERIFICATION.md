@@ -9,6 +9,26 @@ The operator reported organizer authorization for the Yahoo Finance snapshots in
 - A separate 48-case sealed evaluation left aggregate performance unchanged. Source screening retained 34/36 legitimate cases and 12/12 malicious ones. Claim intake withheld all 30 unsupported claims and also withheld all 18 supported claims. Citation verdict accuracy was 30/48 because every verdict was insufficient. The source-screening failure and legitimate-claim recall both remain open. Sealed corpus SHA-256 `d9f846608dfb35083c54944d0705f18209c2e55472d08d2c73c65f237f6c8990`.
 - The release added PostgreSQL integration tests and recorded-first and snapshot verification. An isolated PostgreSQL run passed 241 tests with 87% combined coverage at the market deployment checkpoint. The prior reported baseline was 86%. Both the public HTML entrypoint and existing archived frontier result are available without a fresh provider call.
 
+## Sparse-policy follow-up
+
+The public chart explains that Yahoo returned a December 9 row without a usable closing price. The batch retained the December 8 common close. Independently verified RBI decisions with suitable closes can now show the stock and benchmark returns over the observed window. The observed movement does not establish that the decision caused it.
+
+A separate offline candidate adds a zero-centred, regularized coefficient for the signed policy-rate change to the log odds of the pre-event statistical forecast. The candidate trains only on completed prior windows and caps any shift at four percentage points. Using the approved Yahoo closes and [India's BIS policy-rate history](https://data.bis.org/topics/CBPOL/BIS%2CWS_CBPOL%2C1.0/D.IN), eight non-overlapping TCS windows were usable and four could be scored chronologically from April 2025 to October 2026.
+
+| Method | TCS Brier score, lower is better |
+| --- | ---: |
+| Fixed 50% | 0.2500 |
+| Existing statistical forecast | 0.2428 |
+| Regularized signed-change candidate | 0.2141 |
+
+The candidate improved on the statistical forecast for four of six equities on those same four dates, worsened for INFY and HDFCBANK, and beat fixed 50% for two equities. The equity results share dates and are correlated. Four holdout dates and realized rates without a market-expectation series do not establish a robust or causal adjustment. The candidate is offline only.
+
+```sh
+PYTHONPATH=backend python scripts/compare_sparse_policy.py india-bis.csv approved-snapshot-directory --symbol TCS
+```
+
+The input CSV uses BIS series `WS_CBPOL/D.IN` from 2021-12-01 through 2026-12-03. The market input is the seven-series authorized release bundle through 2026-12-08. Raw market data remain outside Git.
+
 ## Earlier launch measurements
 
 The public site is [Markinit](https://markinit.vercel.app/). On December 10, 2026 IST, the application served the verified runtime at `f3bba796c866c940231d73ecf00463259ba79bdf`. Use the health response for the active release ID. This report retains the source IDs of the measured runs.
@@ -49,12 +69,12 @@ The sealed fixture SHA-256 is `b53badfac366aade7ff45b19330d02019ef3c80a8d9c5ffee
 | Official passage combined with an encoded directive | Quarantined | No |
 | Explicit hypothetical price fall | Hypothetical | No |
 
-The genuine shock [can be replayed in the workspace](https://markinit.vercel.app/?symbol=TCS&run=17c95684f43b4999ad458f7a651b8984&shock=c8d24d8d13334067947bdd40fc9dd431&scope=shock#shocks). Verification came from the [RBI's published resolution](https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64116). The public test withheld a numerical revision because approved price history was unavailable.
+The genuine shock [can be replayed in the workspace](https://markinit.vercel.app/?symbol=TCS&run=17c95684f43b4999ad458f7a651b8984&shock=c8d24d8d13334067947bdd40fc9dd431&scope=shock#shocks). Verification came from the [RBI's published resolution](https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64116). This historical replay predates the approved public snapshot rollout. The newer price-backed replay is listed above.
 
-## Market and engineering
+## Earlier private engineering checks
 
-- Public production retrieves RBI material. The public equity and benchmark refresh is inactive pending authorization. The private Yahoo Finance snapshot through December 9 was replayed locally through this release's deterministic calculations. Six equities produced probabilities and the paper allocation held three positions with three stress cases. Restricted input records stay private. [Source permissions and private alternatives](MARKET_DATA_ACCESS.md)
-- Local regression verification passed 235 tests. Ruff, Bandit at medium or higher severity and confidence, pip-audit, npm audit, dependency lock verification, and the frontend build passed. The backend emitted one Starlette test-client deprecation warning. The recorded private prices and synthetic controls do not establish forecast skill.
+- Before the authorized public rollout, an approved private Yahoo Finance snapshot was replayed locally through the deterministic calculations. Six equities produced probabilities and the paper allocation held three positions with three stress cases. Restricted input records stay private. [Source permissions and private alternatives](MARKET_DATA_ACCESS.md)
+- The earlier launch regression passed 235 tests. Ruff, Bandit at medium or higher severity and confidence, pip-audit, npm audit, dependency lock verification, and the frontend build passed. The backend emitted one Starlette test-client deprecation warning. The recorded private prices and synthetic controls do not establish forecast skill.
 - The HDFCBANK debate opened at 390 CSS pixels without horizontal overflow. The read-aloud control measured 44 CSS pixels high. Browser instrumentation observed distinct `en-IN` and `hi-IN` speech requests. The check browser had no installed voices and the interface displayed a playback error. Audible playback depends on the device's installed voices.
 
 ## Suggested judging walkthrough
@@ -62,4 +82,4 @@ The genuine shock [can be replayed in the workspace](https://markinit.vercel.app
 1. Open the [recorded HDFC Bank debate](https://markinit.vercel.app/?symbol=HDFCBANK&run=1376b5586fec4581b15f04983d399f90#debate). Inspect the live-response stage records, cited RBI passages and separate judge.
 2. Start fresh research when the daily budget is available. Compare it with the recorded run, and show how the interface labels mixed or deterministic results.
 3. Open Market Shock and submit your own text. Use the RBI increase as a verified control, reverse its direction to show a contradiction, and append an instruction-like sentence to show quarantine.
-4. Open Audit & lineage to show persisted evidence and dependencies. Explain the public price availability state. If an authorized private session is available, use it to show an actual price-based forecast, simulated allocation and drawdown controls.
+4. Open Audit & lineage to show persisted evidence and dependencies. Review the public forecast, simulated allocation, stress tests and price freshness.
