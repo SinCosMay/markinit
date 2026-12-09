@@ -6,6 +6,38 @@ This is educational research and simulated allocation. Model output and historic
 
 **Public demo** · [Open Markinit](https://webcams-association-attacks-fig.trycloudflare.com). The temporary HTTPS deployment runs the frozen V1 UI and API with RBI evidence and deterministic inference; this repository contains the updated local research version. The live-market demonstration uses the private desk because the public demo has no redistribution-licensed price feed.
 
+## Chosen vertical and problem statement
+
+**Signal in the Noise — autonomous financial research assistant for Indian equities.**
+
+The user selects an Indian equity, reviews a source-grounded thesis and a paper portfolio, and can submit a new disclosure, rumor or hypothetical event to test whether the thesis should change. The solution separates factual source verification, qualitative debate and statistical forecasting so that unsupported text cannot directly change a numerical forecast or trading position.
+
+| Problem requirement | Implementation | Verification |
+| --- | --- | --- |
+| Live Indian financial sources | [Connectors](backend/markinit/connectors.py), [filing extraction](backend/markinit/filings.py) | 1,236 real RELIANCE daily bars, 7 NSE disclosures, 8 RBI releases retrieved in the private audit |
+| Independent debate and judge | [Compact protocol](backend/markinit/compact_debate.py) | Three independent opening analysts, directed challenges, separate judge; seven-call offline replay |
+| Verifiable citations and provenance | [Evidence](backend/markinit/evidence.py), [claim verification](backend/markinit/claims.py), [lineage](backend/markinit/graph.py) | Exact passages, source URLs, timestamps, hashes and explicit abstentions |
+| Manipulation and arbitrary shock input | [Research desk](backend/markinit/desk.py), [evidence tests](tests/test_evidence.py) | 75/75 controlled original-source checks and 4/4 end-to-end shock checks; general paraphrase verification is still limited |
+| Probabilistic forecast and time horizon | [Quantitative engine](backend/markinit/quant.py) | Chronological validation, Brier score and baseline comparison; no claim of superior predictive accuracy |
+| Paper portfolio and risk controls | [Quantitative engine](backend/markinit/quant.py), [risk tests](tests/test_quant.py) | Position, sector and drawdown limits; hypothetical stress isolation |
+| Explainable and accessible interface | [React workspace](frontend/src/App.tsx), [shared UI](frontend/src/ui.tsx) | English/Hindi explanations, source inspection, semantic landmarks, keyboard focus, labelled inputs and status announcements; full accessibility audit pending |
+| Efficient engineering | [Inference budget](backend/markinit/inference_budget.py), [replay script](scripts/replay_protocol.py) | 93.1% estimated token reduction in an archived replay, not measured live usage |
+
+## Approach and logic
+
+1. Retrieve original available market and disclosure data. Validate issuer, source identity, time, and document provenance; classify unsupported or suspicious material separately.
+2. Build a bounded evidence registry with stable references. Provide relevant source context to independent analysts, then exchange targeted challenges and record any revisions. A separate judge synthesizes the arguments.
+3. Calculate the relative-return probability and paper allocation in deterministic code, using historical validation and explicit risk constraints. Do not permit model output to directly execute an order.
+4. On a market shock, refresh eligible sources, check the submitted statement, and rerun deliberation only when trusted evidence changes. Keep hypothetical scenarios outside the factual ledger.
+
+## Assumptions and scope
+
+- The supported universe and benchmark are explicitly configured. Available market observations are daily closes, not real-time ticks. Feed coverage, freshness and redistribution rights depend on the source and deployment profile.
+- An authorized model connection is optional for local deterministic operation and required for independent model deliberation. No specific proprietary model is mandatory. No judge needs to share their credentials with the developer.
+- Source attestation establishes provenance, not universal truth. Unsupported paraphrases are withheld rather than presented as verified facts. A model interpretation is not a verified atomic assertion.
+- Forecasts are relative to the configured benchmark over 20 common trading sessions. Historical performance is not a guarantee. Risk calculations are paper-only and cannot place real orders.
+- The public V1 demo is intentionally distinct from the latest source release. Private market-data snapshots and credentials are excluded. The updated source is the Round 1 submission.
+
 ## Run locally
 
 Use Python 3.12 and Node 22.12 or later. From the repository root:
