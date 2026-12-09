@@ -33,7 +33,7 @@ def main():
         else:
             audit = client.get(f"/api/audit/{args.run_id}")
             audit.raise_for_status()
-            events = audit.json()["events"]
+            events = audit.json()
             stages = []
             for event in events:
                 if event["inference"]:

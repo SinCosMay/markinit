@@ -6,6 +6,8 @@ This is educational research and simulated allocation. Model output and historic
 
 The public demo uses Vercel, Neon PostgreSQL, and RBI sources. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. Public price history remains unavailable pending a source cleared for public forecasts and paper portfolios. [Open Markinit](https://markinit.vercel.app) · [Deployment details](docs/VERCEL_DEPLOYMENT.md)
 
+The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation.
+
 ## Chosen vertical and problem statement
 
 **Signal in the Noise — autonomous financial research assistant for Indian equities.**
