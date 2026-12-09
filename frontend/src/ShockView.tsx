@@ -30,7 +30,7 @@ const officialKinds = new Set(['exchange', 'filing', 'regulator'])
 function findOfficial(baseline: CompanyResearch) {
   return baseline.evidence
     .filter((item) => item.status === 'verified' && officialKinds.has(item.kind) && item.source_url && item.published_at && item.passage.length <= 24_000 && item.passage.trim().split(/\s+/).length >= 5)
-    .sort((a, b) => (a.symbols.length || 1) - (b.symbols.length || 1))[0]
+    .sort((a, b) => Number(b.flags.includes('connector:rbi-policy')) - Number(a.flags.includes('connector:rbi-policy')))[0]
 }
 
 function seedExample(example: Example, symbol: string, official: Evidence | undefined): Draft {
@@ -242,6 +242,18 @@ export default function ShockView({ baseline, result, events, pending, submit, g
             <ComparisonSide label={result.status === 'hypothetical' ? 'After · scenario' : 'After · assessed'} forecast={result.revised_forecast} thesis={result.revised_thesis} portfolio={result.revised_portfolio} recorded={result.deliberation_rerun !== true} openEvidence={openEvidence} />
           </div>
         </Panel>
+        {result.event_conditioned_forecast && <Panel title="Event-conditioned outlook"
+          detail="Historical RBI analogues inform this probabilistic comparison. Recorded holdings stay fixed.">
+          <div className="metric-grid">
+            <Metric label="Chance of beating the benchmark" value={percent(result.event_conditioned_forecast.probability)}
+              detail={`${points(100 * result.event_conditioned_forecast.adjustment)} from the statistical baseline`} />
+            <Metric label="Comparable prior decisions" value={String(result.event_conditioned_forecast.historical_events)}
+              detail={`RBI move: ${result.event_conditioned_forecast.rate_change_bps} basis points`} />
+            <Metric label="Portfolio relative downside" value={points(result.event_conditioned_forecast.portfolio_relative_stress_pct)}
+              detail="Contribution of the focus position under historical analogue stress" />
+          </div>
+          <RefList ids={result.event_conditioned_forecast.evidence_ids} open={openEvidence} />
+        </Panel>}
         {sourceChanges.length > 0 && <Panel title="Changes to retrieved evidence">
           <div className="evidence-list">{sourceChanges.map((item) => <EvidenceCard key={item.id} item={item} open={openEvidence} />)}</div>
         </Panel>}

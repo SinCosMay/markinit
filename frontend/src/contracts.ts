@@ -235,6 +235,18 @@ export interface ShockResult {
   source_evidence?: Evidence[]
   previous_forecast: Forecast
   revised_forecast: Forecast
+  event_conditioned_forecast?: {
+    id: string
+    evidence_ids: string[]
+    sector: string
+    rate_change_bps: number
+    historical_events: number
+    probability: number
+    adjustment: number
+    residual_interval: [number, number]
+    focus_relative_stress_pct: number
+    portfolio_relative_stress_pct: number
+  } | null
   previous_thesis: Thesis
   revised_thesis: Thesis
   deliberation_rerun?: boolean | null

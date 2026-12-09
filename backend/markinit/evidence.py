@@ -73,7 +73,12 @@ _ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _SPLIT_WORD = re.compile(r"(?<=\w)[\u00ad\u200b\u200c\u200d\u2060\ufeff](?=\w)")
 _OFFICIAL_WARNING = re.compile(
     r"\b(?:avoid|beware of|warns? (?:against|about)|cautions? (?:against|about)|"
-    r"do not (?:rely on|believe|spread))\b.{0,60}\brumou?rs?\b"
+    r"do not (?:rely on|believe|spread)|clarification (?:on|regarding)|den(?:y|ies|ied))\b"
+    r"[^.!?]{0,60}\brumou?rs?\b"
+)
+_HYPE_WARNING = re.compile(
+    r"\b(?:no|without|never|prohibit(?:s|ed)?|warn(?:s|ed)? against|do not (?:trust|promise|offer)|"
+    r"caution(?:s|ed)? against|beware of)\b[^.!?]{0,45}$"
 )
 _HYPE = re.compile(
     r"\b(?:guaranteed (?:returns?|profits?|gains?)|risk[ -]free (?:returns?|profits?)|"
@@ -202,10 +207,12 @@ def _create(document: Document) -> Evidence:
     plain = _normalized(document.title + "\n" + document.text)
     if contains_instruction(plain):
         flags.append("prompt_injection")
-    if _HYPE.search(plain):
+    official = connector and document.kind in _PRIMARY
+    if any(not official or not _HYPE_WARNING.search(plain[max(0, match.start() - 70):match.start()])
+           for match in _HYPE.finditer(plain)):
         flags.append("promotional_hype")
     if _RUMOUR.search(plain) and not (
-        connector and document.kind in _PRIMARY and _OFFICIAL_WARNING.search(plain)
+        official and _OFFICIAL_WARNING.search(plain)
     ):
         flags.append("rumour")
     if not connector and url:

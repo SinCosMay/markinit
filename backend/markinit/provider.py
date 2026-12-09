@@ -16,7 +16,7 @@ from time import monotonic
 from typing import Self, TypeVar
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from . import provider_transport as wire
 from .contracts import InferenceTrace, ModelMetrics
@@ -497,7 +497,13 @@ class StructuredProvider:
             attempt.account(payload)
             raw = wire.completion_text(self.config.provider, payload)
             attempt.failure = MODEL_SCHEMA_REJECTED
-            parsed = output_model.model_validate_json(raw)
+            try:
+                parsed = output_model.model_validate_json(raw)
+            except ValidationError as exc:
+                issue = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+                field = issue["loc"][0] if issue["loc"] and issue["loc"][0] in output_model.model_fields else "response"
+                attempt.failure = f"{MODEL_SCHEMA_REJECTED} ({field}: {issue['type']})"
+                raise
             attempt.failure = MODEL_POLICY_REJECTED
             validate(parsed)
             attempt.accepted = True

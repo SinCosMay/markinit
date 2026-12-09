@@ -31,11 +31,17 @@ def _load_snapshot(directory: str, symbol: str) -> MarketSeries | None:
         return None
     with path.open("rb") as stream:
         payload = stream.read(MAX_SNAPSHOT_BYTES + 1)
+    return _validated_snapshot(payload, symbol)
+
+
+def _validated_snapshot(payload: bytes | bytearray, symbol: str) -> MarketSeries:
     if len(payload) > MAX_SNAPSHOT_BYTES:
         raise ValueError("Market snapshot exceeds the configured input limit")
     series = MarketSeries.model_validate_json(payload)
     if series.symbol != symbol:
         raise ValueError("Market snapshot symbol does not match its filename")
+    if not series.bars or series.retrieved_at > utcnow() + timedelta(minutes=2):
+        raise ValueError("Market snapshot is empty or has a future retrieval timestamp")
     source = series.source_url
     query = {key.lower().replace("-", "_") for key, _ in parse_qsl(source.query or "", keep_blank_values=True)}
     if source.username or source.password or query.intersection(_AUTH_QUERY_KEYS):
@@ -63,12 +69,37 @@ class MarketInput:
             series = _load_snapshot(snapshot_dir, symbol)
             if series is not None:
                 return series
+        if public and (approved_origin := os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL")):
+            return await self._approved_remote(approved_origin, symbol)
         mode = os.getenv("MARKINIT_MARKET_MODE", "connector")
         if public or mode == "snapshot-only":
             raise LookupError("No licensed market snapshot has been loaded")
         if mode != "tejhq-private":
             return None
         return await self._tejhq(symbol)
+
+    async def _approved_remote(self, origin: str, symbol: str) -> MarketSeries:
+        """Fetch a normalized daily file from the operator's approved public-data origin."""
+        base = httpx.URL(origin)
+        if base.scheme != "https" or not base.host or base.userinfo or base.query or base.fragment:
+            raise ValueError("The approved market origin must be an HTTPS URL without credentials or query")
+        url = base.copy_with(path=f"{base.path.rstrip('/')}/{symbol}.json")
+        try:
+            async with (
+                httpx.AsyncClient(timeout=6, follow_redirects=False) as client,
+                client.stream("GET", url, headers={"Accept": "application/json"}) as response,
+            ):
+                response.raise_for_status()
+                if response.headers.get("content-type", "").split(";")[0] != "application/json":
+                    raise ValueError("Approved market origin did not return JSON")
+                payload = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=32_768):
+                    payload.extend(chunk)
+                    if len(payload) > MAX_SNAPSHOT_BYTES:
+                        raise ValueError("Approved market snapshot exceeds the input limit")
+        except httpx.HTTPError as exc:
+            raise LookupError("Approved market history could not be retrieved") from exc
+        return _validated_snapshot(payload, symbol)
 
     async def _tejhq(self, symbol: str) -> MarketSeries:
         now = utcnow()

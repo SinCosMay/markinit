@@ -149,6 +149,11 @@ def shock_status(run_id: str, request: Request):
             for original in result.get("source_evidence", []):
                 if original["id"] in invalid:
                     original["status"] = "withdrawn"
+        conditioned = result.get("event_conditioned_forecast")
+        if conditioned and invalid.intersection(conditioned["evidence_ids"]):
+            result["event_conditioned_forecast"] = None
+            result["reasons"].insert(0, "A source used by the event-conditioned comparison changed. "
+                                        "The comparison is held pending revalidation.")
     return {key: row[key] for key in ("state", "result", "error")}
 
 @router.get("/api/research/{run_id}/events")

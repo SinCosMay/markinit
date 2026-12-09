@@ -246,6 +246,20 @@ class RunProvenance(Contract):
     created_at: AwareDatetime
 
 
+class EventConditionedForecast(Contract):
+    id: str
+    baseline_id: str
+    evidence_ids: list[str]
+    sector: str
+    rate_change_bps: float
+    historical_events: int
+    probability: float = Field(ge=0, le=1)
+    adjustment: float
+    residual_interval: tuple[float, float]
+    focus_relative_stress_pct: float
+    portfolio_relative_stress_pct: float
+
+
 class ShockResult(Contract):
     id: str
     baseline_run_id: str
@@ -257,6 +271,7 @@ class ShockResult(Contract):
     source_evidence: list[Evidence] = Field(default_factory=list)
     previous_forecast: Forecast
     revised_forecast: Forecast
+    event_conditioned_forecast: EventConditionedForecast | None = None
     previous_thesis: Thesis
     revised_thesis: Thesis
     deliberation_rerun: bool | None = None

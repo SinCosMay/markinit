@@ -246,8 +246,11 @@ class _CompactPanel:
         def validate(answer):
             _validate_reply(answer, ids)
 
+        scope = "issuer/macro" if self.issuer_ids else "macro only; no company-specific facts"
         response = await provider.resolve(
-            f"{_PROMPT} {task}", {"company": self.company.symbol, "facts": self.cards(ids)} | data,
+            f"{_PROMPT} {task}", {
+                "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
+            } | data,
             schema, validate, record=audit.append,
         )
         trace = audit[-1]
@@ -267,7 +270,8 @@ class _CompactPanel:
     async def opening(self, clients, role: Role) -> _Opening:
         ids = self.opening_ids(role)
         response, trace = await self.call(
-            clients, role, _LENSES[role] + " Make an independent opening.", CompactOpening, {}, ids,
+            clients, role, _LENSES[role] + " Make an independent opening. Use one sentence under 25 words, "
+            "and at most two fact IDs.", CompactOpening, {}, ids,
         )
         frame = response or CompactOpening(
             view="neutral", text="Available evidence leaves the effect uncertain.", facts=ids[:1],
@@ -284,7 +288,8 @@ class _CompactPanel:
         response, trace = await self.call(
             clients, role,
             _LENSES[role] + " Challenge one specific peer assumption. Revise your own view only if "
-            "the peer argument changes your stance, relied-on facts or conditions. Otherwise change is null.",
+            "the peer argument changes your stance, relied-on facts or conditions. Otherwise change is null. "
+            "Use at most 20 words for the objection and 25 for your revised view. Cite at most two IDs per field.",
             CompactChallenge,
             {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}, ids,
         )
@@ -315,7 +320,7 @@ class _CompactPanel:
                 [*incoming.facts, *frame.facts], (), self.registry,
             ) or self.default_ids[:1]
             reply, trace = await self.call(
-                clients, role, "Address the incoming challenge to your assessment.", CompactOpening,
+                clients, role, "Address the incoming challenge in at most 25 words. Cite at most two IDs.", CompactOpening,
                 {"view": frame.text, "challenge": incoming.text}, reply_ids,
             )
             if reply:
@@ -355,7 +360,8 @@ class _CompactPanel:
         summary, trace = await self.call(
             clients, "judge",
             "Weigh evidence quality and unresolved objections. Give neutral English and Hindi assessments "
-            "where evidence is limited. Do not vote or generate a probability.",
+            "where evidence is limited. Use at most 30 words per language and three IDs. "
+            "Do not vote or generate a probability.",
             CompactJudgment, context, selected,
         )
         decision = summary or CompactJudgment(

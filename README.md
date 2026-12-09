@@ -1,10 +1,10 @@
 # Markinit
 
-Markinit is an evidence-driven research desk for Indian equities built during PromptWaves on December 9–10, 2026. It preserves source passages, runs three independent model analysts (bull, bear and skeptic), computes quantitative signals in code, and records a separate judge's synthesis. Its paper portfolio and forecasts are deterministic. The Market Shock lab shows what changes when a document is corroborated, withheld, quarantined or submitted as a hypothetical.
+Markinit helps you research an Indian stock and see which sources support the analysis. Three analysts build and challenge separate arguments, then a judge weighs the evidence. Market Shock lets you submit a headline or document and see what the desk could verify and what changed. Forecasts and simulated holdings use rules implemented in code.
 
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
 
-**Public demo** · [Open Markinit](https://markinit.vercel.app). The Vercel deployment uses the updated research UI and API with Neon PostgreSQL persistence, RBI evidence and deterministic inference. It does not require the developer's laptop or tunnel. The live-market demonstration uses the private desk because the public demo has no redistribution-licensed price feed.
+The public demo uses Vercel, Neon PostgreSQL, and RBI sources. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. Public price history remains unavailable pending a source cleared for public forecasts and paper portfolios. [Open Markinit](https://markinit.vercel.app) · [Deployment details](docs/VERCEL_DEPLOYMENT.md)
 
 ## Chosen vertical and problem statement
 
@@ -44,7 +44,8 @@ Use Python 3.12 and Node 22.12 or later. From the repository root:
 
 ```sh
 python3.12 -m venv .venv
-.venv/bin/pip install -r backend/requirements-dev.txt
+.venv/bin/pip install --require-hashes -r backend/requirements.lock
+.venv/bin/pip install 'pytest>=8,<10'
 npm --prefix frontend ci
 npm --prefix frontend run build
 PYTHONPATH=backend .venv/bin/uvicorn markinit.api:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
