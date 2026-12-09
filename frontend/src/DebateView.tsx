@@ -1,5 +1,5 @@
-import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck } from 'lucide-react'
-import { useState } from 'react'
+import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck, Volume2, Square } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import type { Argument, Debate, InferenceTrace, ModelMetrics, Role, RunEvent, Thesis } from './contracts'
 import { Badge, Empty, InferenceBadge, Metric, Panel, RefList, number, timestamp } from './ui'
 
@@ -13,17 +13,83 @@ const roles: Record<Role, { label: string; icon: typeof Bot }> = {
 
 export function Explanation({ thesis }: { thesis: Thesis }) {
   const [language, setLanguage] = useState<'en' | 'hi'>('en')
+  const [speechStatus, setSpeechStatus] = useState('')
+  const [speaking, setSpeaking] = useState(false)
+  const activeSpeech = useRef<SpeechSynthesisUtterance | null>(null)
   const text = language === 'en' ? thesis.explanation_en : thesis.explanation_hi
+  const lang = language === 'en' ? 'en-IN' : 'hi-IN'
+  const supported = typeof window !== 'undefined'
+    && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
+
+  useEffect(() => () => {
+    if (activeSpeech.current) {
+      activeSpeech.current = null
+      window.speechSynthesis.cancel()
+    }
+  }, [])
+
+  function stop() {
+    activeSpeech.current = null
+    window.speechSynthesis.cancel()
+    setSpeaking(false)
+    setSpeechStatus('')
+  }
+
+  function readAloud() {
+    if (!supported || !text) return
+    if (speaking) {
+      stop()
+      return
+    }
+    const player = window.speechSynthesis
+    const voices = player.getVoices()
+    const voice = voices.find(item => item.lang.toLowerCase() === lang.toLowerCase())
+      ?? voices.find(item => item.lang.toLowerCase().startsWith(language))
+    if (language === 'hi' && voices.length && !voice) {
+      setSpeechStatus('This device has no Hindi speech voice.')
+      return
+    }
+    const speech = new SpeechSynthesisUtterance(text)
+    speech.lang = lang
+    if (voice) speech.voice = voice
+    const finished = () => {
+      if (activeSpeech.current !== speech) return
+      activeSpeech.current = null
+      setSpeaking(false)
+    }
+    speech.onend = finished
+    speech.onerror = () => {
+      if (activeSpeech.current !== speech) return
+      finished()
+      setSpeechStatus('This browser could not read the explanation aloud.')
+    }
+    activeSpeech.current = speech
+    setSpeechStatus('')
+    setSpeaking(true)
+    player.speak(speech)
+  }
+
+  function changeLanguage(next: 'en' | 'hi') {
+    if (activeSpeech.current) stop()
+    setSpeechStatus('')
+    setLanguage(next)
+  }
+
   return (
     <div className="explanation">
       <div className="explanation-head">
         <h3>Explanation</h3>
         <div className="segments" aria-label="Explanation language">
-          <button type="button" aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>English</button>
-          <button type="button" lang="hi" aria-pressed={language === 'hi'} onClick={() => setLanguage('hi')}>हिन्दी</button>
+          <button type="button" aria-pressed={language === 'en'} onClick={() => changeLanguage('en')}>English</button>
+          <button type="button" lang="hi" aria-pressed={language === 'hi'} onClick={() => changeLanguage('hi')}>हिन्दी</button>
         </div>
       </div>
       <p lang={language}>{text || (language === 'hi' ? 'व्याख्या उपलब्ध नहीं है।' : 'Explanation unavailable.')}</p>
+      {supported && text && <button className="text-button" type="button" onClick={readAloud}>
+        {speaking ? <Square size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+        {speaking ? 'Stop reading' : 'Read aloud'}
+      </button>}
+      {speechStatus && <p className="muted" role="status">{speechStatus}</p>}
     </div>
   )
 }
