@@ -311,7 +311,8 @@ def _analyze(item: Evidence) -> _Passage:
     wire = _WIRE.search(item.title + "\n" + item.passage)
     return _Passage(
         exact, text, words,
-        frozenset(zip(words, words[1:], words[2:], words[3:], strict=False)), extract_claims(item.passage),
+        frozenset(zip(words, words[1:], words[2:], words[3:], strict=False)),
+        extract_claims(item.passage, notice=_primary(item)),
         next((match.lower() for match in wire.groups() if match), None) if wire else None,
     )
 

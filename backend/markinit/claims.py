@@ -27,11 +27,12 @@ _METRIC = r"(?P<metric>revenue(?: from operations)?|turnover|sales|net profit(?:
 _BASIS = r"(?P<basis>consolidated|standalone)"
 _STATISTIC = rf"{_BASIS} {_METRIC}"
 _DAY = r"(?:20\d\d-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)? [a-z]{3,9} 20\d\d|[a-z]{3,9} \d{1,2},? 20\d\d)"
-_PERIOD = (rf"(?P<period>q[1-4](?: of)? fy ?20\d\d|(?:the )?(?:first|second|third|fourth) quarter of fy ?20\d\d|"
-           rf"fy ?20\d\d|(?:the )?(?:quarter|year) end(?:ed|ing) {_DAY})")
+_FISCAL = r"(?:fy|financial year)\s*(?:20\d\d|\d\d)(?:[-–](?:20)?\d\d)?"
+_PERIOD = (rf"(?P<period>q[1-4](?: of)? {_FISCAL}|(?:the )?(?:first|second|third|fourth) quarter of {_FISCAL}|"
+           rf"{_FISCAL}|(?:the )?(?:quarter|year) end(?:ed|ing) {_DAY})")
 _NUMBER = r"(?P<number>[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?)"
 _SCALE = r"(?P<unit>crores?|lakhs?|millions?|billions?|thousands?)"
-_INR = rf"(?P<amount>(?:(?:inr|rs\.?|₹)\s*)?{_NUMBER}\s*{_SCALE}(?:\s+(?:indian )?rupees)?)"
+_INR = rf"(?P<amount>(?:(?:inr|rs\.?|₹)\s*)?{_NUMBER}(?:\s*{_SCALE})?(?:\s+(?:indian )?rupees)?)"
 _METRICS = tuple(re.compile(pattern) for pattern in (
     rf"{_ISSUER}(?:['’]s)? (?:(?:reported|announced|posted) )?{_STATISTIC} (?:for|in) {_PERIOD} (?:was|stood at|of|at|came in at) {_INR}",
     rf"{_ISSUER} (?:reported|recorded|posted|announced|earned) {_STATISTIC} (?:of|at) {_INR} (?:for|in|during) {_PERIOD}",
@@ -39,6 +40,7 @@ _METRICS = tuple(re.compile(pattern) for pattern in (
     rf"{_INR} in {_STATISTIC} (?:for|in) {_PERIOD} was (?:reported|recorded|posted) by {_ISSUER}",
     rf"{_INR} in {_BASIS} {_PERIOD} {_METRIC} was (?:reported|recorded|posted) by {_ISSUER}",
     rf"for {_PERIOD}, {_ISSUER} (?:reported|recorded|posted) {_STATISTIC} (?:of|at) {_INR}",
+    rf"{_ISSUER} (?:reported|posted|recorded) {_METRIC} of {_INR} on a {_BASIS} basis (?:for|during) {_PERIOD}",
 ))
 _MOVE = r"(?P<direction>rose|grew|increased|expanded|declined|fell|decreased|dropped)"
 _CHANGE = r"(?P<changeunit>%|per cent|percent|percentage points|basis points|bps)"
@@ -55,6 +57,10 @@ _DISCLOSURE = re.compile(
 _CONFIRMATION = re.compile(
     rf"{_ISSUER} (?P<verb>confirmed|denied) that (?P<object>[\w][\w .,&%'₹()/\-]{{2,300}})", re.IGNORECASE,
 )
+_BOARD = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"{_ISSUER}(?:['’]s)? board(?: of directors)? (?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
+    rf"(?:the )?board(?: of directors)? of {_ISSUER} (?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
+))
 _EVENT = re.compile(
     rf"{_ISSUER} (?:has )?(?P<negation>did not )?"
     r"(?P<verb>approved|authorized|authorised|approve|authorize|authorise|rejected|reject|"
@@ -87,8 +93,18 @@ _RBI_MOVE = (
 )
 RBI_DECISION_SENTENCE = re.compile(r"\b" + _RBI_MOVE + r"\.", re.IGNORECASE)
 _DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
-_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=;)\s+")
-_SCALE_VALUES = {"lakh": 100_000, "crore": 10_000_000, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_SPLIT = re.compile(r"(?<!\bRs\.)(?<!\bLtd\.)(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=[;:])\s*\n|(?<=;)\s+",
+                    re.IGNORECASE)
+_NOTICE_PHRASES = frozenset({
+    "financial results", "press release", "exchange filing", "for immediate release",
+    "please take the above on record", "this is for your information and records",
+})
+
+
+def _notice_phrase(text: str) -> bool:
+    return normalize_quote(text).removesuffix(":").casefold() in _NOTICE_PHRASES
+_SCALE_VALUES = {None: 1, "lakh": 100_000, "crore": 10_000_000,
+                 "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
 _MONTHS = {name: index for index, name in enumerate(
     ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"), 1
 )}
@@ -144,7 +160,19 @@ def _date(value: str) -> str | None:
 
 
 def _period(value: str) -> str | None:
-    value = value.removeprefix("the ").replace("fy ", "fy").replace(" of fy", " fy")
+    value = value.removeprefix("the ")
+    if fiscal := re.search(_FISCAL, value):
+        year = re.search(r"\d.*", fiscal.group()).group()
+        pieces = re.split("[-–]", year)
+        first = int(pieces[0]) + (2000 if len(pieces[0]) == 2 else 0)
+        if len(pieces) == 2:
+            final = int(pieces[1]) + (2000 if len(pieces[1]) == 2 else 0)
+            if final != first + 1:
+                return None
+        else:
+            final = first
+        value = value[:fiscal.start()] + f"fy{final}"
+    value = value.replace(" of fy", " fy")
     for index, word in enumerate(("first", "second", "third", "fourth"), 1):
         value = value.replace(f"{word} quarter fy", f"q{index} fy")
     if match := _DATES.search(value):
@@ -200,7 +228,7 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
             if amount is None or period is None:
                 return None
             return (("level", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period),
-                    amount * _SCALE_VALUES[p["unit"].removesuffix("s")])
+                    amount * _SCALE_VALUES[p["unit"].removesuffix("s") if p["unit"] else None])
     for pattern in _DIRECTIONS:
         if change := pattern.fullmatch(lower):
             p = change.groupdict()
@@ -220,6 +248,11 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
                      comparison, unit), amount)
     if policy := _parse_policy(lower):
         return policy
+    for pattern in _BOARD:
+        if board := pattern.fullmatch(text):
+            action = board["action"].lower()
+            scope = "board-recommendation" if action == "recommended" else "board-approval"
+            return ((scope, _issuer(board["subject"]), _object(board["subject_matter"])), action != "rejected")
     if found := _DISCLOSURE.fullmatch(text):
         obj = _object(found["object"])
         if obj in {"action(s) taken or orders passed", "actions taken or orders passed", "actions or orders"}:
@@ -240,20 +273,33 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
 
 
 @lru_cache(maxsize=512)
-def extract_claims(value: str) -> tuple[Claim, ...]:
+def extract_claims(value: str, *, notice: bool = False) -> tuple[Claim, ...]:
     """Parse a passage only if every clause is covered by a closed form.
 
     Keep exact character spans. An unknown adjacent sentence can carry a
     qualification, so partial parsing stays outside the corroboration path.
     """
-    parts = list(_SPLIT.finditer(value))
+    boundaries = {(match.start(), match.end()) for match in _SPLIT.finditer(value)}
+    if notice:
+        # A line may introduce a known notice heading. Unknown lines, even
+        # after a valid claim, can change its meaning and force abstention.
+        for match in re.finditer(r"\r?\n+", value):
+            before = value[:match.start()].rsplit("\n", 1)[-1]
+            after = value[match.end():].split("\n", 1)[0]
+            if _notice_phrase(before) or _notice_phrase(after):
+                boundaries.add((match.start(), match.end()))
     start = 0
     claims = []
-    for end, following in [*((part.start(), part.end()) for part in parts), (len(value), len(value))]:
+    for end, following in [*sorted(boundaries), (len(value), len(value))]:
+        if end < start:
+            start = max(start, following)
+            continue
         quote = value[start:end].strip().removesuffix(";")
         offset = value.find(quote, start, end)
         start = following
         normalized = normalize_quote(quote)
+        if notice and (not normalized or _notice_phrase(normalized)):
+            continue
         if decision := re.fullmatch(_RBI_MOVE, normalized, re.IGNORECASE):
             rising = decision["action"].casefold() in {"increase", "raise"}
             move = Decimal(decision["delta"]) / (100 if rising else -100)
@@ -289,4 +335,4 @@ def citation_entailment(passage: str, statement: str) -> Verdict:
     source, candidate = normalize_quote(passage), normalize_quote(statement)
     if source and source == candidate:
         return "entailed"
-    return compare_claims(extract_claims(passage), extract_claims(statement))
+    return compare_claims(extract_claims(passage, notice=True), extract_claims(statement))
