@@ -85,7 +85,7 @@ export function Explanation({ thesis }: { thesis: Thesis }) {
         </div>
       </div>
       <p lang={language}>{text || (language === 'hi' ? 'व्याख्या उपलब्ध नहीं है।' : 'Explanation unavailable.')}</p>
-      {supported && text && <button className="text-button" type="button" onClick={readAloud}>
+      {supported && text && <button className="text-button read-aloud" type="button" onClick={readAloud}>
         {speaking ? <Square size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
         {speaking ? 'Stop reading' : 'Read aloud'}
       </button>}

@@ -342,7 +342,8 @@ class _InferenceAttempt:
             raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
         # Include the complete serialized request and provider framing margin.
         input_estimate = len(json.dumps(self.request, ensure_ascii=False).encode("utf-8")) + 256
-        self.reservation = budget.reserve(input_estimate, output_cap)
+        scope = _rate_scope(self.provider.config, wire.base_url(self.provider.config))
+        self.reservation = budget.reserve(input_estimate, output_cap, provider_scope=scope)
 
     def mark_sent(self) -> None:
         self.sent = True
@@ -511,6 +512,13 @@ class StructuredProvider:
         except _PROVIDER_ERRORS as exc:
             self.metrics.failures += 1
             attempt.failure = _failure_message(exc, attempt.failure)
+            if self._budget and (isinstance(exc, _StreamQuotaExhausted)
+                                 or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429):
+                retry = _retry_after(exc.response.headers.get("retry-after")) if isinstance(exc, httpx.HTTPStatusError) else None
+                try:
+                    self._budget.defer_provider(_rate_scope(self.config, base), retry or 60)
+                except BudgetDenied:
+                    attempt.failure += ". Shared cooldown could not be recorded."
             return None
         finally:
             finish(**attempt.trace_values())

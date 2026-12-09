@@ -324,12 +324,13 @@ export default function App() {
               </label>
               <button className="button primary" type="submit" disabled={!selected || sending || postingShock || research.pending}>
                 {sending || research.pending ? <LoaderCircle size={17} className="spin" aria-hidden="true" /> : <Radar size={17} aria-hidden="true" />}
-                {sending ? 'Starting' : research.pending ? 'Research running' : 'Run research'}
+                {sending || research.pending ? 'Research running' : 'Run research'}
               </button>
               <label className="checkbox-label refresh"><input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} /> Refresh source data</label>
             </form>}
           </div>
           {page !== 'settings' && <>
+            {sending && <p className="muted" role="status">Research is in progress. Open the audit trail when the run finishes.</p>}
             {universe.error && <Notice text={'Company list: ' + universe.error} retry={universe.reload} />}
             {submitError && <Notice text={submitError} />}
             {errorRun.error && <Notice text={errorRun.error} retry={errorRun.state === 'failed' ? undefined : errorRun.reload} />}

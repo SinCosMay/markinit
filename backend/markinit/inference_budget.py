@@ -61,6 +61,7 @@ def initialize_inference_ledger(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS inference_reservations_day ON inference_reservations(day);
         CREATE INDEX IF NOT EXISTS inference_reservations_run ON inference_reservations(run_id);
+        CREATE TABLE IF NOT EXISTS inference_cooldowns (scope TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL);
     """)
 
 
@@ -147,7 +148,17 @@ class InferenceBudget:
             if used + additional > cap:
                 raise BudgetDenied(f"Inference {dimension} budget exhausted for this {period}")
 
-    def reserve(self, input_tokens: int, output_tokens: int) -> InferenceReservation:
+    def defer_provider(self, scope: str, seconds: float) -> None:
+        now = datetime.now(UTC).timestamp()
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM inference_cooldowns WHERE expires <= ?", (now,))
+            conn.execute("""
+                INSERT INTO inference_cooldowns(scope, expires) VALUES (?, ?)
+                ON CONFLICT(scope) DO UPDATE SET expires=excluded.expires
+                WHERE excluded.expires > inference_cooldowns.expires
+            """, (scope, now + min(86_400, max(60, seconds))))
+
+    def reserve(self, input_tokens: int, output_tokens: int, *, provider_scope: str | None = None) -> InferenceReservation:
         if live_inference_disabled():
             raise BudgetDenied(INFERENCE_PAUSED)
         if type(input_tokens) is not int or type(output_tokens) is not int or min(input_tokens, output_tokens) < 1:
@@ -155,6 +166,11 @@ class InferenceBudget:
         limits = self._limits
         request = (1, input_tokens, output_tokens)
         with self._transaction() as conn:
+            if provider_scope and conn.execute(
+                "SELECT 1 FROM inference_cooldowns WHERE scope=? AND expires>?",
+                (provider_scope, datetime.now(UTC).timestamp()),
+            ).fetchone():
+                raise BudgetDenied("Provider is in a shared rate-limit cooldown")
             day = datetime.now(UTC).date().isoformat()
             self._check(
                 conn.execute(_TOTALS + " WHERE run_id = ?", (self._run_id,)).fetchone(),

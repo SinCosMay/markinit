@@ -402,10 +402,12 @@ class _CompactPanel:
                 _ROLES, await asyncio.gather(*(self.opening(clients, role) for role in _ROLES)), strict=True,
             ))
             peers = (*_ROLES[1:], _ROLES[0])
-            finalists = await asyncio.gather(*(
-                self.rebut(clients, role, openings[role], openings[peer])
+            # Each prompt still receives only its own and its peer's opening.
+            # Settle bounded reservations in order before starting the next reply.
+            finalists = [
+                await self.rebut(clients, role, openings[role], openings[peer])
                 for role, peer in zip(_ROLES, peers, strict=True)
-            ))
+            ]
             await self.followup(clients, finalists)
             thesis = await self.judgment(clients, finalists, quant)
             snapshots = [client.snapshot() for client in clients.values()]

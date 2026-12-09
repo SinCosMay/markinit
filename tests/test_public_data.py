@@ -1,6 +1,7 @@
 import asyncio
 from datetime import date
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from markinit import connectors, debate
@@ -39,6 +40,28 @@ def test_public_market_input_requires_a_separate_approved_directory(monkeypatch,
     monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(public_path))
     assert asyncio.run(MarketInput().get("RELIANCE")) == approved
     with pytest.raises(LookupError, match="No licensed market snapshot"):
+        asyncio.run(MarketInput().get("TCS"))
+
+
+def test_remote_approved_market_origin_validates_symbol_and_preserves_provenance(monkeypatch, tmp_path):
+    expected = snapshot(tmp_path / "approved", "https://fixtures.example/underlying-source")
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL", "https://snapshots.example/market")
+    monkeypatch.delenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", raising=False)
+    original = httpx.AsyncClient
+
+    def response(request):
+        assert request.url.host == "snapshots.example"
+        assert request.url.path.startswith("/market/")
+        return httpx.Response(200, json=expected.model_dump(mode="json"))
+
+    def mock_client(**kwargs):
+        assert kwargs["follow_redirects"] is False
+        return original(**kwargs, transport=httpx.MockTransport(response))
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+    assert asyncio.run(MarketInput().get("RELIANCE")) == expected
+    with pytest.raises(ValueError, match="symbol"):
         asyncio.run(MarketInput().get("TCS"))
 
 

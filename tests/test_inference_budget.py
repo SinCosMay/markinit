@@ -38,6 +38,16 @@ def _reserve_in_process(path, run_id):
             break
 
 
+def test_provider_cooldown_is_durable_and_credential_scoped(tmp_path):
+    store = Store(str(tmp_path / "desk.sqlite"))
+    initial = InferenceBudget(store.path, InferenceLimits(), run_id="initial")
+    initial.defer_provider("gemini-scope", 20)
+    later = InferenceBudget(store.path, InferenceLimits(), run_id="later")
+    with pytest.raises(BudgetDenied, match="shared rate-limit cooldown"):
+        later.reserve(30, 40, provider_scope="gemini-scope")
+    assert later.reserve(30, 40, provider_scope="other-credential").input_tokens == 30
+
+
 def test_concurrent_processes_share_durable_daily_and_run_limits(tmp_path):
     store = Store(str(tmp_path / "desk.sqlite"))
     run_ids = ["shared-run", "shared-run", "different-run", "different-run"]

@@ -2,11 +2,24 @@
 
 December 10, 2026. Public URL: https://markinit.vercel.app
 
-- Base implementation: local shock/quality checkpoint `71e3480`.
 - Vercel Hobby with FastAPI and compiled React assets; isolated Neon free PostgreSQL database, Singapore database region. No account credentials, data snapshots, or database exports are included.
-- PostgreSQL adapter preserves journal, evidence, forecast, graph, paper mark, and inference reservation tables. The local SQLite route remains available. Cloud executions finish before the POST returns. A database lease bounds the deployment to one research writer at a time; separate instances share rate admission and the reservation ledger.
-- Python runtime is pinned to 3.12. Runtime dependencies are specified in pyproject.toml and requirements.txt. The first build returned HTTP 500; declaring project dependencies and including application assets corrected it.
-- Verified production HTTP 200 for the homepage, health API, company list and JavaScript bundle. TCS research POST returned 202; a separate status GET returned 200 and a completed result. No credentials printed. All 219 pre-existing tests passed in the deployment copy. Frontend build and configured Ruff checks passed.
-- Limitations: live inference and market price feed are not configured. Public evidence is limited by the existing data policy. No full cloud shock, load, or multi-instance contention test has been completed. The endpoint is a working research desk in deterministic mode, not proof of a live-price or AI forecast. Cloud administrative withdrawal is disabled; direct requests are serialized, and the UI waits for the POST to finish before displaying the stored audit. The deployment is CLI-managed and is not automatically synchronized by GitHub pushes.
+- PostgreSQL preserves runs, evidence, forecasts, lineage, paper marks, and inference accounting. At most three distinct company scopes may be active at once. Publication of evidence and paper ledger writes use short serialized database transactions. Duplicate active scopes receive a retryable status. Cloud executions finish before their POST returns. Expired leases permit later requests to recover interrupted primary runs. Local SQLite remains available.
+- Python 3.12 and `uv.lock` pin Vercel dependencies. `backend/requirements.lock` is the hash-checked equivalent for pip and Docker. Regenerate the two from their declarations with `uv lock --python 3.12` and `uv pip compile --python-version 3.12 --universal --generate-hashes -o backend/requirements.lock backend/requirements.txt`.
+- Production uses `gemini-3.1-flash-lite` at minimal reasoning. The credential is a production-only Vercel Secret. The panel uses at most 10,000 reserved and reconciled tokens per run, with a shared cap of 42 model requests, 30,000 combined tokens and 10,000 output tokens per UTC day. A stored cooldown blocks new calls after rate-limit responses. No external tools are provided to models.
+- With only regulator evidence, the model panel explains macro channels and gaps in company evidence. No public equity price source or stock-specific fundamentals are assumed. The compact protocol presents deterministic forecasts only when approved series are available.
+- Deployments are CLI-managed. Build from a clean archive of the intended Git commit and pass its full SHA as `MARKINIT_RELEASE`. Verify that `/api/health` reports that exact SHA. GitHub pushes do not automatically deploy.
 
 For a fresh deployment, use the repository root, an isolated authorized PostgreSQL database, and the included Vercel configuration. Never populate public storage with a private research database. Set authorized server inference and market inputs only in the hosting environment.
+
+## Recorded production checks
+
+The TCS run `17c95684f43b4999ad458f7a651b8984` used 2,486 input and 611 output tokens in seven Gemini requests. Its mode was mixed because a rebuttal exceeded the combined reservation when other calls were still in flight. The other three analyst openings, two rebuttals, one follow-up and the judge returned accepted live responses. Inclusive client wall time was 10.4 seconds. The release settled later rebuttals in order to address this failure. Price history was unavailable.
+
+Five public Market Shock requests completed and persisted across separate GETs. The December 4 RBI change was verified, the reversed move was contradicted, the synthetic allegation stayed unverified, the encoded directive was quarantined, and the hypothetical stayed isolated. The genuine release produced a verification change and disclosed the missing histories needed to calculate an event-conditioned adjustment.
+
+```sh
+python scripts/inspect_production.py 17c95684f43b4999ad458f7a651b8984
+python scripts/inspect_production.py --shock c8d24d8d13334067947bdd40fc9dd431
+```
+
+The event-conditioned engine considers only attested RBI repo moves, recent pre-event adjusted equity and benchmark series and at least eight comparable non-overlapping historical windows. It uses historical errors from forecasts reconstructed before each window, screens for ambiguous direction, shrinks the result and caps the change at four percentage points. Its stress estimate is the focus position's weight times a downside historical relative return. Holdings and previously issued forecasts remain recorded. The method has synthetic coverage. Public adjusted series and independently validated conditional performance remain unavailable.
