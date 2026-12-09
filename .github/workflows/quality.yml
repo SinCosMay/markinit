@@ -1,0 +1,43 @@
+name: Quality checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r backend/requirements-dev.txt pytest-cov ruff bandit pip-audit
+      - run: python -m ruff check backend scripts tests --select E9,F63,F7,F82
+      - run: python -m pytest -q --cov=markinit --cov-branch --cov-report=term --cov-report=xml --junitxml=test-results.xml
+      - name: Static security analysis
+        if: always()
+        run: python -m bandit -r backend/markinit -ll -ii -f json -o bandit-results.json
+      - name: Python dependency audit
+        if: always()
+        run: python -m pip_audit -r backend/requirements.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-quality
+          path: |
+            coverage.xml
+            test-results.xml
+            bandit-results.json
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - run: npm --prefix frontend audit --audit-level=high

@@ -77,10 +77,13 @@ class Store:
                     raise RuntimeError("Use a separate database for public and private Markinit deployments.")
                 return
             if profile == "public" and any(
-                conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
-                for table in (
-                    "runs", "events", "evidence_log", "graphs", "graph_members", "issued_forecasts",
-                    "revision_links", "market_inputs", "paper_marks",
+                conn.execute(query).fetchone()
+                for query in (
+                    "SELECT 1 FROM runs LIMIT 1", "SELECT 1 FROM events LIMIT 1",
+                    "SELECT 1 FROM evidence_log LIMIT 1", "SELECT 1 FROM graphs LIMIT 1",
+                    "SELECT 1 FROM graph_members LIMIT 1", "SELECT 1 FROM issued_forecasts LIMIT 1",
+                    "SELECT 1 FROM revision_links LIMIT 1", "SELECT 1 FROM market_inputs LIMIT 1",
+                    "SELECT 1 FROM paper_marks LIMIT 1",
                 )
             ):
                 raise RuntimeError("Existing unclassified research data cannot be served by the public profile.")

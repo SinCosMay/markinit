@@ -104,3 +104,7 @@ The offline suite (200 passing tests) uses explicit synthetic cases and mocked p
 - Corroboration is conservative. All 14 legitimate non-verbatim submissions were withheld on the independent sealed corpus. News summaries and exchange excerpts cover only the supplied text.
 - An authorized ChatGPT account completed the full local RELIANCE panel. The public demo retains deterministic fallback while a public project inference credential is unavailable. See the depth report for account-specific metering and remaining evaluation limitations.
 - New application code was written for the hackathon with OpenAI Codex in T3 Code and ChatGPT (GPT-6.2) assisted development directly on Arch after Codex quota was exhausted. Implementation and review ran in separate worktrees. Standard open-source dependencies are described in the package manifests.
+
+## Automated quality checks
+
+The [quality workflow](.github/workflows/quality.yml) runs backend tests with branch coverage, critical Ruff correctness checks, Bandit static security analysis, Python dependency auditing, and the frontend production build and npm audit. Before this submission, Ruff passed the selected correctness checks, Bandit reported zero medium-or-higher severity and confidence findings after XML parsing and SQL hardening, and all 38 targeted regression tests passed. The earlier full backend suite passed 200 tests; the new workflow is intended to independently rerun it and publish coverage. Coverage and dependency-audit results are not yet verified.

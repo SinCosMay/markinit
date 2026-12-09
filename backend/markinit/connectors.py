@@ -14,7 +14,8 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from itertools import islice
 from urllib.parse import quote, urlsplit, urlunsplit
-from xml.etree import ElementTree
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -236,8 +237,8 @@ async def _rss(client: httpx.AsyncClient, feed: _Feed, company: Company) -> list
     if b"\x00" in body or re.search(rb"<!\s*(?:DOCTYPE|ENTITY)", body, re.IGNORECASE):
         raise ConnectorUnavailable("unexpected XML declaration")
     try:
-        root = ElementTree.fromstring(body)
-    except (ElementTree.ParseError, LookupError) as exc:
+        root = ElementTree.fromstring(body, forbid_dtd=True, forbid_entities=True, forbid_external=True)
+    except (ElementTree.ParseError, LookupError, DefusedXmlException) as exc:
         raise ConnectorUnavailable("invalid RSS response") from exc
     channel = root.find("channel")
     if root.tag != "rss" or channel is None:
