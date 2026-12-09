@@ -1,5 +1,16 @@
 # PromptWaves final verification
 
+## Authorized market-data follow-up
+
+The operator reported organizer authorization for the Yahoo Finance snapshots in the hackathon demo. The December 10 follow-up staged five years of adjusted history outside Git. Production [market version](https://markinit.vercel.app/api/market/version) reported seven series through the latest common session, December 8, 2026.
+
+- Production [TCS research](https://markinit.vercel.app/?symbol=TCS&run=3cc40d3bd7b54484a0471242a890891a) produced a 45.45% estimated chance of beating the configured benchmark over 20 sessions. It produced three paper positions and three stress tests. The 20% position and 35% sector limits held. The inference ledger had reached its daily request cap, so this run used zero model calls.
+- The [verified RBI rate-change replay](https://markinit.vercel.app/?symbol=TCS&run=3cc40d3bd7b54484a0471242a890891a&shock=3ec1d8156fc44726b433ea57a7c27657&scope=shock#shocks) left the estimate unchanged because the price histories extend beyond the effective decision date. A separate December 3 cutoff study found four usable historical analogue windows, below the method's minimum of eight. The study used approved Yahoo history and [BIS India's daily policy-rate series](https://data.bis.org/topics/CBPOL/BIS%2CWS_CBPOL%2C1.0/D.IN); it did not insert historical decisions into the public evidence graph.
+- A separate 48-case sealed evaluation left aggregate performance unchanged. Source screening retained 34/36 legitimate cases and 12/12 malicious ones. Claim intake withheld all 30 unsupported claims and also withheld all 18 supported claims. Citation verdict accuracy was 30/48 because every verdict was insufficient. The source-screening failure and legitimate-claim recall both remain open. Sealed corpus SHA-256 `d9f846608dfb35083c54944d0705f18209c2e55472d08d2c73c65f237f6c8990`.
+- The release added PostgreSQL integration tests and recorded-first and snapshot verification. An isolated PostgreSQL run passed 241 tests with 87% combined coverage at the market deployment checkpoint. The prior reported baseline was 86%. Both the public HTML entrypoint and existing archived frontier result are available without a fresh provider call.
+
+## Earlier launch measurements
+
 The public site is [Markinit](https://markinit.vercel.app/). On December 10, 2026 IST, the application served the verified runtime at `f3bba796c866c940231d73ecf00463259ba79bdf`. Use the health response for the active release ID. This report retains the source IDs of the measured runs.
 
 ## Real Gemini inference and concurrency

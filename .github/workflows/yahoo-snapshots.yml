@@ -30,6 +30,7 @@ jobs:
         id: snapshots
         run: |
           curl --fail --silent --show-error --max-time 20 https://markinit.vercel.app/api/market/version -o "$RUNNER_TEMP/previous-market.json"
+          curl --fail --silent --show-error --max-time 20 https://markinit.vercel.app/api/health -o "$RUNNER_TEMP/current-release.json"
           PYTHONPATH=backend python scripts/yahoo_snapshots.py --authorized --output authorized_market > "$RUNNER_TEMP/next-market.json"
           python - <<'PY'
           import json, os
@@ -39,8 +40,10 @@ jobs:
           new = json.loads((temp / "next-market.json").read_text())
           if old and new["session"] < old["session"]:
               raise SystemExit("Refusing to deploy an older market session.")
+          live = json.loads((temp / "current-release.json").read_text())
+          changed = not old or new["version"] != old["version"] or live["application_commit"] != os.environ["GITHUB_SHA"]
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-              print("publish=" + str(not old or new["version"] != old["version"]).lower(), file=output)
+              print("publish=" + str(changed).lower(), file=output)
           print(new)
           PY
       - name: Publish only a successful main-branch refresh

@@ -60,7 +60,8 @@ def test_postgres_cloud_leases_coalesce_and_recover_only_the_expired_run(postgre
         assert conn.execute("SELECT COUNT(*) FROM run_lease").fetchone()[0] == 0
 
 
-def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evidence_change(monkeypatch, postgres_store):
+@pytest.mark.parametrize("mode", ["frontier", "deterministic"])
+def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evidence_change(monkeypatch, postgres_store, mode):
     monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
     captures = []
     current = ["TCS consolidated net profit for Q2 FY2027 was INR 430 crore."]
@@ -76,7 +77,7 @@ def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evid
         await emit(RunEvent(stage="judge", actor="judge", state="complete", message="Mocked end-to-end panel",
                             inference=InferenceTrace(source="live", model="mock")))
         return Debate(arguments=[], thesis=Thesis(summary="Fixture", explanation_en="", explanation_hi="",
-                                                   mode="frontier"))
+                                                   mode=mode))
 
     monkeypatch.setattr(Desk, "documents", documents)
     monkeypatch.setattr(Desk, "debate", debate)
@@ -84,7 +85,8 @@ def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evid
         response = client.post("/api/research", json={"symbol": "TCS"}).json()
         assert response["replayed"] is False
         identifier = response["run_id"]
-        assert client.get("/api/recorded").json()["run_id"] == identifier
+        recorded = client.get("/api/recorded").json()
+        assert (recorded["run_id"] if recorded else None) == (identifier if mode == "frontier" else None)
         assert client.get(f"/api/research/{identifier}").json()["state"] == "complete"
         assert client.post("/api/research", json={"symbol": "TCS", "refresh": True}).json() == {
             "run_id": identifier, "replayed": True,

@@ -409,7 +409,7 @@ class Desk:
                 self.store.complete(
                     run_id, payload, graph, current, self.used_evidence(debate, latest),
                     {market_node_id(series): series for series in market.values()},
-                    fingerprint=fingerprint if debate.thesis.mode in {"frontier", "replayed"} else None,
+                    fingerprint=fingerprint,
                 )
                 return
 

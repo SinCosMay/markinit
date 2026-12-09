@@ -5,6 +5,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -191,13 +192,15 @@ class Store:
     def cached_research(self, fingerprint: str) -> str | None:
         with self.connect() as conn:
             row = conn.execute("""
-                SELECT c.run_id FROM research_cache c WHERE c.fingerprint=?
+                SELECT c.run_id FROM research_cache c JOIN runs r ON r.id=c.run_id
+                WHERE c.fingerprint=?
+                AND (json_extract(result, '$.debate.thesis.mode') IN ('frontier','replayed') OR r.created_at>=?)
                 AND NOT EXISTS (
                     SELECT 1 FROM graph_members m JOIN evidence_log e ON m.node_id='used:' || e.id
                     WHERE m.run_id=c.run_id AND e.state != 'verified'
                       AND e.seq=(SELECT MAX(l.seq) FROM evidence_log l WHERE l.id=e.id)
                 )
-            """, (fingerprint,)).fetchone()
+            """, (fingerprint, (utcnow() - timedelta(minutes=2)).isoformat())).fetchone()
         return row[0] if row else None
 
     def remember_replay(self, run_id: str, source_id: str):
