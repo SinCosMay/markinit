@@ -6,6 +6,7 @@ import os
 from contextlib import nullcontext
 from datetime import datetime
 from time import monotonic
+from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -15,6 +16,7 @@ from .cloud_runs import execute as execute_cloud
 from .cloud_runs import run_slot
 from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest, utcnow
 from .desk import Desk
+from .inference_budget import live_inference_disabled
 from .universe import COMPANIES
 
 router = APIRouter()
@@ -59,7 +61,9 @@ def health(request: Request):
     return {
         "status": "ok", "mode": "paper", "version": request.app.version,
         "application_commit": desk(request).release,
-        "frontier_configured": any(choice and choice["provider"] in available for choice in selected),
+        "frontier_configured": not live_inference_disabled() and any(
+            choice and choice["provider"] in available for choice in selected
+        ),
     }
 
 @router.get("/api/companies")
@@ -75,13 +79,15 @@ async def run_research(data: ResearchRequest, request: Request):
     if not data.refresh and not request.app.state.settings.editable:
         latest = engine.store.latest(symbol)
         if (latest and latest["result"]
+                and (latest["result"].get("provenance") or {}).get("application_commit") == engine.release
                 and (utcnow() - datetime.fromisoformat(latest["created_at"])).total_seconds() < 900):
             return {"run_id": latest["id"], "replayed": True}
     cloud = engine.store.postgres
-    with run_slot(request) if cloud else nullcontext():
+    reservation_id = uuid4().hex if cloud else None
+    with run_slot(request, symbol, reservation_id) if cloud else nullcontext():
         if not cloud:
             budget(request)
-        run_id = engine.store.create("research", symbol)
+        run_id = engine.store.create("research", symbol, run_id=reservation_id)
         engine.store.event(run_id, RunEvent(
             stage="run", actor="desk", state="queued", message=f"Research queued for {symbol}.",
         ))
@@ -105,12 +111,13 @@ async def run_shock(data: ShockInput, request: Request):
     if not row["result"]:
         raise HTTPException(409, "Complete baseline research before submitting a market shock.")
     cloud = engine.store.postgres
-    with run_slot(request) if cloud else nullcontext():
+    reservation_id = uuid4().hex if cloud else None
+    with run_slot(request, row["symbol"], reservation_id) if cloud else nullcontext():
         if not cloud:
             budget(request)
         baseline = CompanyResearch.model_validate(row["result"])
         shock = ShockRequest.model_validate(data.model_dump(exclude={"baseline_run_id"}))
-        run_id = engine.store.create("shock", baseline.company.symbol, baseline.run_id)
+        run_id = engine.store.create("shock", baseline.company.symbol, baseline.run_id, run_id=reservation_id)
         engine.store.event(run_id, RunEvent(
             stage="shock", actor="desk", state="queued", message="Market shock queued for evaluation.",
         ))

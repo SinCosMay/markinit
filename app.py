@@ -7,6 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
 os.environ["MARKINIT_PUBLIC_DEPLOYMENT"] = "1"
 os.environ["MARKINIT_SERVERLESS"] = "1"
 os.environ["MARKINIT_DB"] = "postgres"
-os.environ.setdefault("MARKINIT_RELEASE", "71e3480-vercel")
+os.environ.setdefault("MARKINIT_RELEASE", os.getenv("VERCEL_GIT_COMMIT_SHA") or "unrecorded")
 
 from markinit.api import app  # noqa: E402,F401

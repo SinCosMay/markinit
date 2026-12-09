@@ -76,6 +76,14 @@ _POLICY_DELTA = re.compile(
     rf"marginal standing facility rate|cash reserve ratio) by {_NUMBER}\s*"
     rf"(?P<unit>basis points?|bps|percentage points?)(?: on (?P<day>{_DAY}))?",
 )
+# Closed form used for the RBI's resolution sentence. Capture both the signed
+# change and the new level. A valid citation may entail either projection.
+_RBI_MOVE = (
+    r"the mpc voted(?: unanimously)? to (?P<action>increase|raise|reduce|cut) the (?:policy )?repo rate"
+    r"(?: under the liquidity adjustment facility \(laf\))? by (?P<delta>\d{1,3}(?:\.\d+)?) "
+    r"(?:bps|basis points) to (?P<level>\d{1,2}(?:\.\d+)?) (?:per cent|percent|%)"
+)
+RBI_DECISION_SENTENCE = re.compile(r"\b" + _RBI_MOVE + r"\.", re.IGNORECASE)
 _DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
 _SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=;)\s+")
 _SCALE_VALUES = {"lakh": 100_000, "crore": 10_000_000, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
@@ -241,7 +249,17 @@ def extract_claims(value: str) -> tuple[Claim, ...]:
         quote = value[start:end].strip().removesuffix(";")
         offset = value.find(quote, start, end)
         start = following
-        parsed = _parse(normalize_quote(quote)) if quote else None
+        normalized = normalize_quote(quote)
+        if decision := re.fullmatch(_RBI_MOVE, normalized, re.IGNORECASE):
+            rising = decision["action"].casefold() in {"increase", "raise"}
+            move = Decimal(decision["delta"]) / (100 if rising else -100)
+            claims.extend((
+                Claim(("policy-rate-change-pp", "rbi", "repo rate", ""), move, quote, offset, offset + len(quote)),
+                Claim(("policy-rate", "rbi", "repo rate", "raised" if rising else "cut", ""),
+                      Decimal(decision["level"]), quote, offset, offset + len(quote)),
+            ))
+            continue
+        parsed = _parse(normalized) if quote else None
         if parsed is None:
             return ()
         scope, observation = parsed

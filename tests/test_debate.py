@@ -468,9 +468,9 @@ def test_compact_judge_cannot_publish_prose_as_a_grounded_thesis(monkeypatch):
         configurations={"default": provider.ProviderConfig(api_key="synthetic-test", model="fixture")},
         provider_factory=provider_factory,
     ))
-    assert len(calls) == 7 and result.thesis.mode == "frontier"
+    assert len(calls) == 7 and result.thesis.mode == "mixed"
     assert fraud not in result.thesis.summary and fraud not in result.arguments[-1].analysis
-    assert "Unverified model interpretation: " + fraud in result.thesis.explanation_en
+    assert fraud not in result.thesis.explanation_en
     assert result.arguments[-1].claims[0].statement == statement
 
 

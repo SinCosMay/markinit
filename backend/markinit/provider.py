@@ -129,8 +129,10 @@ class ProviderConfig:
             debate_timeout_seconds=_number("MARKINIT_DEBATE_TIMEOUT_SECONDS", 80 if account else 25, 0.05, 90),
             max_output_tokens=int(_number("MARKINIT_MODEL_MAX_OUTPUT_TOKENS", 1400, 128, 4096)),
             cache_size=int(_number("MARKINIT_MODEL_CACHE_SIZE", 128, 0, 1024)),
-            input_usd_per_million=_price("MARKINIT_MODEL_INPUT_USD_PER_MILLION") if provider == "openai" else None,
-            output_usd_per_million=_price("MARKINIT_MODEL_OUTPUT_USD_PER_MILLION") if provider == "openai" else None,
+            input_usd_per_million=_price("MARKINIT_MODEL_INPUT_USD_PER_MILLION")
+            if provider == "openai" else _price(f"MARKINIT_{provider.upper().replace('-', '_')}_INPUT_USD_PER_MILLION"),
+            output_usd_per_million=_price("MARKINIT_MODEL_OUTPUT_USD_PER_MILLION")
+            if provider == "openai" else _price(f"MARKINIT_{provider.upper().replace('-', '_')}_OUTPUT_USD_PER_MILLION"),
         )
 
 

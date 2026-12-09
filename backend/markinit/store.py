@@ -1,8 +1,10 @@
 """SQLite run journal and immutable provenance snapshots."""
 
+import asyncio
 import json
 import sqlite3
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -24,6 +26,7 @@ class Store:
     def __init__(self, path: str):
         self.path = path
         self.postgres = path == "postgres"
+        self._lineage_connection: ContextVar[tuple | None] = ContextVar("lineage_connection", default=None)
         if not self.postgres:
             Path(path).resolve().parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
@@ -79,6 +82,7 @@ class Store:
                     CREATE INDEX IF NOT EXISTS run_admissions_time ON run_admissions(admitted_at);
                     CREATE TABLE IF NOT EXISTS run_lease (name TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL);
                 """)
+                conn.execute("ALTER TABLE run_lease ADD COLUMN IF NOT EXISTS run_id TEXT")
             else:
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(paper_marks)")}
                 if "allocation" not in columns:
@@ -87,6 +91,10 @@ class Store:
     @contextmanager
     def connect(self):
         if self.postgres:
+            held = self._lineage_connection.get()
+            if held is not None and held[0] is asyncio.current_task():
+                yield held[1]
+                return
             with postgres_connection() as conn:
                 yield conn
             return
@@ -94,6 +102,20 @@ class Store:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             yield conn
+
+    @contextmanager
+    def lineage_transaction(self):
+        """Share one short PostgreSQL transaction for a publication or ledger update."""
+        if not self.postgres:
+            yield
+            return
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            token = self._lineage_connection.set((asyncio.current_task(), conn))
+            try:
+                yield
+            finally:
+                self._lineage_connection.reset(token)
 
     def bind_profile(self, profile: str):
         with self.connect() as conn:
@@ -123,8 +145,8 @@ class Store:
                 ("This run was interrupted by a service restart. Start a new run.",),
             )
 
-    def create(self, kind: str, symbol: str, baseline_id: str | None = None) -> str:
-        run_id = uuid4().hex
+    def create(self, kind: str, symbol: str, baseline_id: str | None = None, *, run_id: str | None = None) -> str:
+        run_id = run_id or uuid4().hex
         with self.connect() as conn:
             conn.execute(
                 "INSERT INTO runs VALUES (?, ?, ?, 'queued', ?, ?, NULL, NULL)",

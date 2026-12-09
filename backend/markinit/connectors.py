@@ -23,6 +23,7 @@ from defusedxml.common import DefusedXmlException
 from pydantic import PrivateAttr
 
 from . import filings
+from .claims import RBI_DECISION_SENTENCE
 from .contracts import Bar, Company, Document, MarketSeries, utcnow
 
 _IST = ZoneInfo("Asia/Kolkata")
@@ -34,6 +35,12 @@ _ATTESTATION_KEY = secrets.token_bytes(32)
 _MARKET = "https://query1.finance.yahoo.com/v8/finance/chart/"
 _NSE_WEB = "https://www.nseindia.in/api/corporate-announcements"
 _BSE = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
+_RBI_POLICY = "https://www.rbi.org.in/Scripts/AnnualPolicy.aspx"
+_RBI_RESOLUTION = re.compile(
+    r"Resolution of the Monetary Policy Committee \(MPC\)[^<]{1,160}<br\s*/?>\s*<dir>\s*<li>\s*"
+    r'<a\s+href="https://www\.rbi\.org\.in/scripts/BS_PressReleaseDisplay\.aspx\?prid=(\d{1,8})"',
+    re.IGNORECASE,
+)
 _FILING_FEEDS = frozenset({"nse", "nse-results", "nse-integrated", "nse-company", "bse"})
 
 
@@ -275,6 +282,36 @@ async def _rss(client: httpx.AsyncClient, feed: _Feed, company: Company) -> list
     return documents
 
 
+async def fetch_rbi_policy_decisions(client: httpx.AsyncClient, *, limit: int = 2) -> list[Document]:
+    """Retrieve dated repo changes through links on the fixed RBI policy index."""
+    _, index = await _get(client, _RBI_POLICY)
+    identifiers = list(dict.fromkeys(_RBI_RESOLUTION.findall(index.decode("utf-8", errors="replace"))))[:limit]
+
+    async def decision(identifier: str) -> Document | None:
+        try:
+            source, body = await _get(
+                client, f"https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid={identifier}",
+            )
+        except ConnectorUnavailable:
+            return None
+        visible = _plain(body.decode("utf-8", errors="replace"))
+        heading = re.search(r"(?m)^\s*Date\s*:\s*([A-Za-z]{3} \d{1,2}, 20\d\d)\s*$", visible)
+        if not heading or not (paragraph := re.search(
+            r"(?im)^\s*2\.\s+([^\n]{1,1600})$", visible[heading.end():],
+        )):
+            return None
+        if not (sentence := RBI_DECISION_SENTENCE.search(paragraph[1])):
+            return None
+        date = datetime.strptime(heading[1], "%b %d, %Y").replace(tzinfo=_IST)
+        return _attest(
+            "rbi-policy", source_url=source, retrieval_url=source, title="RBI monetary policy resolution",
+            text=sentence[0], published_at=date.astimezone(UTC), retrieved_at=utcnow(),
+            publisher="Reserve Bank of India", kind="regulator", symbols=[],
+        )
+
+    return [item for item in await asyncio.gather(*(decision(key) for key in identifiers)) if item is not None]
+
+
 async def _nse_company(client: httpx.AsyncClient, company: Company) -> list[Document]:
     """Optional company-specific website feed for deployments with NSE permission."""
     today = utcnow().astimezone(_IST).date()
@@ -412,6 +449,8 @@ async def fetch_documents(company: Company) -> tuple[list[Document], list[str]]:
         licensed = not public or os.environ.get("MARKINIT_PUBLIC_LICENSED_FEEDS") == "1"
         feeds = _FEEDS if licensed else [feed for feed in _FEEDS if feed.name == "rbi"]
         sources = [(feed.name, _rss(client, feed, company)) for feed in feeds]
+        if os.getenv("MARKINIT_RBI_POLICY_RESOLUTIONS") == "1":
+            sources.append(("rbi-policy", fetch_rbi_policy_decisions(client)))
         if licensed and os.environ.get("MARKINIT_NSE_WEB_API") == "1":
             sources.append(("nse-company", _nse_company(client, company)))
         if licensed and company.bse_code:

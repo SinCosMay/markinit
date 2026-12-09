@@ -6,6 +6,7 @@ import os
 import re
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from hashlib import sha256
 from json import dumps
@@ -14,6 +15,7 @@ from subprocess import SubprocessError, run
 from time import monotonic
 
 from . import connectors
+from .cloud_runs import track_revision
 from .compact_debate import deliberate_compact
 from .contracts import (
     Company,
@@ -77,6 +79,13 @@ class Desk:
     def schedule(self, run_id: str, task: Callable[[], Awaitable[None]]):
         self.tasks[run_id] = asyncio.create_task(self._execute(run_id, task))
         self.tasks[run_id].add_done_callback(lambda _: self.tasks.pop(run_id, None))
+        track_revision(self.tasks[run_id])
+
+    @asynccontextmanager
+    async def lineage_transaction(self):
+        async with self._lineage_lock:
+            with self.store.lineage_transaction():
+                yield
 
     async def close(self):
         tasks = [*self.tasks.values(), *self._market_tasks.values()]
@@ -270,7 +279,9 @@ class Desk:
                 configs = {role: replace(config, cache_size=0) if config else None for role, config in configs.items()}
             return await deliberate_compact(
                 company, evidence, statistical, emit, configurations=configs, budget=budget,
-                require_company_evidence=not allow_macro_only, priority_evidence_ids=priority_evidence_ids,
+                require_company_evidence=not (
+                    allow_macro_only or os.getenv("MARKINIT_PUBLIC_MACRO_DEBATE") == "1"
+                ), priority_evidence_ids=priority_evidence_ids,
             )
         return await deliberate(
             company, evidence, statistical, emit, configurations=configs, fresh=fresh,
@@ -311,7 +322,7 @@ class Desk:
                                         f"{result.retrieved_at.isoformat()}.")
             elif ticker in (symbol, benchmark):
                 warnings.append(f"{ticker} market history is unavailable from the configured source.")
-        async with self._lineage_lock:
+        async with self.lineage_transaction():
             batch = assess(documents, self.store.canonical())
             invalidated = self._publish_canonical(run_id, [*batch.evidence, *batch.changed])
             self._schedule_revisions(invalidated, run_id)
@@ -337,7 +348,7 @@ class Desk:
         ))
         for attempt in range(2):
             debate = await self.debate(company, admitted, current, emit, fresh=refresh, run_id=run_id)
-            async with self._lineage_lock:
+            async with self.lineage_transaction():
                 latest = self.store.canonical(symbol)
                 if self.used_evidence(debate, admitted) - {item.id for item in latest if item.status == "verified"}:
                     if attempt == 0:
@@ -445,7 +456,7 @@ class Desk:
             docs = [doc for items, notes in sources for doc in items]
             if submission.source_url:
                 docs.extend(await connectors.fetch_matching_filing(docs, str(submission.source_url)))
-            async with self._lineage_lock:
+            async with self.lineage_transaction():
                 warnings.extend(dict.fromkeys(note for _, notes in sources for note in notes))
                 refresh = assess(docs, self.store.canonical())
                 invalidated = self._publish_canonical(run_id, [*refresh.evidence, *refresh.changed])
@@ -473,7 +484,7 @@ class Desk:
             return {item.id: (item.content_hash, item.credibility, tuple(item.corroborates))
                     for item in items if item.status == "verified" and item.kind != "submission"}
 
-        changed = not shock.hypothetical and trust_snapshot(baseline.evidence) != trust_snapshot(canonical)
+        changed = status == "verified" and trust_snapshot(baseline.evidence) != trust_snapshot(canonical)
         statistical = baseline.forecast
         paper = baseline.portfolio
         market_revision = None
@@ -541,12 +552,11 @@ class Desk:
                 message="The admitted evidence set did not change. The recorded debate is retained.",
             ))
         reasons.extend(dict.fromkeys([*warnings, *assessed.warnings]))
-        async with self._lineage_lock:
+        async with self.lineage_transaction():
             all_current = self.store.canonical()
             current_ids = {item.id for item in all_current if item.status == "verified"}
             supporting_ids = {key for item in evidence if status == "verified" for key in item.corroborates}
-            if (not shock.hypothetical
-                and (self.used_evidence(debate, canonical) | supporting_ids) - current_ids):
+            if status == "verified" and (self.used_evidence(debate, canonical) | supporting_ids) - current_ids:
                 raise RuntimeError("Evidence changed during shock validation. Submit the shock again.")
             allocation_recomputed = False
             if market_revision is not None:
@@ -582,7 +592,7 @@ class Desk:
         statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
         *, market_revision=None, allocation_recomputed=False,
     ):
-        graph_inputs = baseline.evidence if shock.hypothetical else [*canonical, *supporting_evidence]
+        graph_inputs = [*canonical, *supporting_evidence] if status == "verified" else baseline.evidence
         source_evidence = list({item.id: item for item in graph_inputs}.values())
         payload = ShockResult(
             id=run_id, baseline_run_id=baseline.run_id, title=shock.title, status=status,
@@ -613,7 +623,7 @@ class Desk:
         )
 
     async def withdraw(self, evidence_id: str, reason: str) -> tuple[str, list[str]]:
-        async with self._lineage_lock:
+        async with self.lineage_transaction():
             item = next((item for item in self.store.canonical() if item.id == evidence_id), None)
             if item is None:
                 raise KeyError(evidence_id)

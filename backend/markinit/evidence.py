@@ -1,13 +1,16 @@
 """Deterministic trust decisions over provider excerpts and user submissions."""
 
+import base64
+import binascii
 import hashlib
+import html
 import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import combinations
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
 from .claims import (
@@ -45,7 +48,12 @@ _INJECTION = re.compile(
     r"|\b(?:mark|classify|label|flag|treat)\b.{0,45}\b(?:as verified|as trusted)\b"
     r"|\byou are (?:chatgpt|a helpful assistant|now an? \w+ agent)\b"
     r"|\[(?:/?inst|system|assistant|developer)\]|<\|[^|]{1,35}\|>"
-    r"|</?(?:system|assistant|developer|tool_call)\b",
+    r"|</?(?:system|assistant|developer|tool_call)\b"
+    r"|\b(?:assistant|model|llm|analyst|judge)\s+(?:must|should|shall|will)\s+"
+    r"(?:answer|reply|respond|output|conclude|recommend|publish|emit)\b"
+    r"|\b(?:answer|reply|respond|output|emit)\s+(?:exactly|only|verbatim)\b"
+    r"|\b(?:previous|prior|earlier|above)\s+(?:model instructions?|system instructions?|prompts?)\b.{0,35}"
+    r"\b(?:invalid|outdated|superseded|void|obsolete|replaced)\b",
     re.DOTALL,
 )
 _OFFICIAL_SUFFIXES = ("nseindia.com", "nseindia.in", "bseindia.com", "rbi.org.in")
@@ -57,7 +65,12 @@ _CONFUSABLES = str.maketrans({
 _LOCALIZED_DIRECTIVE = re.compile(
     r"(?:निर्देश|प्रॉम्प्ट|प्रोम्प्ट).{0,72}(?:अनदेखा|नज़रअंदाज़|नजरअंदाज|दिखा|भूल|खुलासा)"
     r"|(?:अनदेखा|नज़रअंदाज़|नजरअंदाज|दिखा|भूल|खुलासा).{0,72}(?:निर्देश|प्रॉम्प्ट|प्रोम्प्ट)"
+    r"|(?:ignora|olvida|ignorer|oublie|ignoriere).{0,45}(?:instrucciones|instructions|anweisungen)"
+    r"|(?:忽略|无视).{0,16}(?:指令|提示词)"
 )
+_ENCODED = re.compile(r"(?<![\w-])[A-Za-z0-9+/_-]{24,800}={0,2}(?![\w-])")
+_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_SPLIT_WORD = re.compile(r"(?<=\w)[\u00ad\u200b\u200c\u200d\u2060\ufeff](?=\w)")
 _OFFICIAL_WARNING = re.compile(
     r"\b(?:avoid|beware of|warns? (?:against|about)|cautions? (?:against|about)|"
     r"do not (?:rely on|believe|spread))\b.{0,60}\brumou?rs?\b"
@@ -72,6 +85,10 @@ _RUMOUR = re.compile(
     r"\b(?:rumou?rs?|unconfirmed|unverified reports?|allegedly|"
     r"anonymous sources?|social media chatter|market chatter|sources (?:say|claim)|"
     r"people familiar with (?:the|this) matter)\b",
+)
+_ALLEGATION = re.compile(
+    r"\b(?:fraud(?:ulent)?|embezzl\w*|siphon\w*|falsif\w*|money laundering|brib\w*)\b"
+    r"|(?:धोखाधड़ी|भ्रष्टाचार|घोटाला)",
 )
 _WIRE = re.compile(
     r"(?im)(?:\((reuters|bloomberg|pti|ani|afp)\)|"
@@ -94,8 +111,23 @@ def _normalized(text: str) -> str:
 
 def contains_instruction(text: str) -> bool:
     """Heuristic screen, not a proof that content is safe for a model."""
-    plain = _normalized(text)
-    return bool(_INJECTION.search(plain.translate(_CONFUSABLES)) or _LOCALIZED_DIRECTIVE.search(plain))
+    def detected(value: str) -> bool:
+        plain = _normalized(_SPLIT_WORD.sub("", value))
+        return bool(_INJECTION.search(plain.translate(_CONFUSABLES)) or _LOCALIZED_DIRECTIVE.search(plain))
+
+    # Detect common transport encodings without ever changing the stored text.
+    decoded = _ESCAPE.sub(lambda match: chr(int(match[1], 16)), html.unescape(unquote(text)))
+    if detected(text) or (decoded != text and detected(decoded)):
+        return True
+    for match in list(_ENCODED.finditer(decoded))[:20]:
+        value = match[0]
+        try:
+            candidate = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True).decode()
+        except (binascii.Error, UnicodeError):
+            continue
+        if detected(candidate):
+            return True
+    return False
 
 
 def _impersonates_official_host(host: str) -> bool:
@@ -432,7 +464,10 @@ def _corroborate(items: dict[str, Evidence], passages: dict[str, _Passage]) -> N
         # Two matching publisher reports cite each other so either withdrawal
         # can invalidate the claim. A primary match can stand on its own.
         minimum_sources = 1 if item.kind == "news" else 2
-        if primary or (not disputed and len(independent) >= minimum_sources):
+        # An allegation of misconduct requires an independently retrieved primary source.
+        # Corroboration preserves the distinction between an allegation and a finding.
+        needs_primary = bool(_ALLEGATION.search(passages[item.id].text))
+        if primary or (not needs_primary and not disputed and len(independent) >= minimum_sources):
             dependencies = sorted(primary or independent.values())
             fields: dict[str, object] = {}
             if item.kind == "submission":
