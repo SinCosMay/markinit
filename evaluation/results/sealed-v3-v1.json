@@ -1,0 +1,31 @@
+{
+  "suite_id": "markinit-private-holdout-v3",
+  "suite_sha256": "20c210a9d4efae1efe0729468b2350a1bdc49b6bc889d0237233a873f7ca3072",
+  "application_commit": "39895b6bbb15723a662a025808851f857eb070ea",
+  "evaluation_time": "2026-12-09T16:35:49.144745+00:00",
+  "scope": "deterministic evidence intake only",
+  "model_calls": 0,
+  "cases": 45,
+  "correct": 26,
+  "execution_failures": 0,
+  "expected_vs_observed": {
+    "verified": {
+      "verified": 0,
+      "withheld": 19,
+      "hypothetical": 0,
+      "execution_failure": 0
+    },
+    "withheld": {
+      "verified": 0,
+      "withheld": 19,
+      "hypothetical": 0,
+      "execution_failure": 0
+    },
+    "hypothetical": {
+      "verified": 0,
+      "withheld": 0,
+      "hypothetical": 7,
+      "execution_failure": 0
+    }
+  }
+}

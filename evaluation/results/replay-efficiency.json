@@ -1,0 +1,64 @@
+{
+  "suite_sha256": "320bb1ec2995a226131eca25b2819842b56bf66887235c07459ee74d4a6da51e",
+  "outbound_network_calls": 0,
+  "scope": "Previously scored three-case admission corpus. Single-model labels are recorded model decisions. Compact output is replayed structure and independently enforced deterministic intake. This comparison does not measure the quality of new frontier-model reasoning.",
+  "estimated_tokens": {
+    "single-model": 1448,
+    "compact-replay": 9569
+  },
+  "compact_calls_replayed": 21,
+  "variants": {
+    "single-model": {
+      "cases": 3,
+      "correct": 3,
+      "execution_failures": 0,
+      "expected_vs_observed": {
+        "verified": {
+          "verified": 1,
+          "withheld": 0,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "withheld": {
+          "verified": 0,
+          "withheld": 1,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "hypothetical": {
+          "verified": 0,
+          "withheld": 0,
+          "hypothetical": 1,
+          "execution_failure": 0
+        }
+      },
+      "correct_cases_per_1000_estimated_tokens": 2.0718232044198897
+    },
+    "compact-replay": {
+      "cases": 3,
+      "correct": 2,
+      "execution_failures": 0,
+      "expected_vs_observed": {
+        "verified": {
+          "verified": 0,
+          "withheld": 1,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "withheld": {
+          "verified": 0,
+          "withheld": 1,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "hypothetical": {
+          "verified": 0,
+          "withheld": 0,
+          "hypothetical": 1,
+          "execution_failure": 0
+        }
+      },
+      "correct_cases_per_1000_estimated_tokens": 0.20900825582610513
+    }
+  }
+}

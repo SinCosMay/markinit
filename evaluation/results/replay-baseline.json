@@ -1,0 +1,17 @@
+{
+  "recording_run_id": "60095e907cd449c78e0219985d7b35a2",
+  "variant": "baseline",
+  "outbound_network_calls": 0,
+  "method": "o200k_base on reconstructed input messages, response schema, 12 framing tokens, and replay output",
+  "requests_replayed": 13,
+  "validated_replayed_stages": 13,
+  "validation_failures": 0,
+  "input_token_estimate": 54518,
+  "output_token_estimate": 2457,
+  "total_token_estimate": 56975,
+  "request_bytes": 202870,
+  "published_grounded_statements": 0,
+  "independent_openings": 4,
+  "directed_challenges": 4,
+  "separate_judge": true
+}

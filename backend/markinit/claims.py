@@ -1,0 +1,245 @@
+"""Closed, source-preserving semantic forms for financial evidence."""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from functools import lru_cache
+from typing import Literal
+
+Verdict = Literal["entailed", "contradicted", "insufficient"]
+
+
+@dataclass(frozen=True)
+class Claim:
+    scope: tuple[str, ...]
+    value: Decimal | bool
+    quote: str
+    start: int
+    end: int
+
+
+_ISSUER = r"(?P<subject>[a-z][\w& .’'-]{1,100}?)"
+_METRIC = r"(?P<metric>revenue(?: from operations)?|turnover|sales|net profit(?: after tax)?|net income|profit after tax|pat|ebitda)"
+_BASIS = r"(?P<basis>consolidated|standalone)"
+_STATISTIC = rf"{_BASIS} {_METRIC}"
+_DAY = r"(?:20\d\d-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)? [a-z]{3,9} 20\d\d|[a-z]{3,9} \d{1,2},? 20\d\d)"
+_PERIOD = (rf"(?P<period>q[1-4](?: of)? fy ?20\d\d|(?:the )?(?:first|second|third|fourth) quarter of fy ?20\d\d|"
+           rf"fy ?20\d\d|(?:the )?(?:quarter|year) end(?:ed|ing) {_DAY})")
+_NUMBER = r"(?P<number>[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?)"
+_SCALE = r"(?P<unit>crores?|lakhs?|millions?|billions?|thousands?)"
+_INR = rf"(?P<amount>(?:(?:inr|rs\.?|₹)\s*)?{_NUMBER}\s*{_SCALE}(?:\s+(?:indian )?rupees)?)"
+_METRICS = tuple(re.compile(pattern) for pattern in (
+    rf"{_ISSUER}(?:['’]s)? (?:(?:reported|announced|posted) )?{_STATISTIC} (?:for|in) {_PERIOD} (?:was|stood at|of|at|came in at) {_INR}",
+    rf"{_ISSUER} (?:reported|recorded|posted|announced|earned) {_STATISTIC} (?:of|at) {_INR} (?:for|in|during) {_PERIOD}",
+    rf"{_ISSUER}(?:['’]s)? {_STATISTIC} (?:was|stood at|came in at) {_INR} (?:for|in|during) {_PERIOD}",
+    rf"{_INR} in {_STATISTIC} (?:for|in) {_PERIOD} was (?:reported|recorded|posted) by {_ISSUER}",
+    rf"{_INR} in {_BASIS} {_PERIOD} {_METRIC} was (?:reported|recorded|posted) by {_ISSUER}",
+    rf"for {_PERIOD}, {_ISSUER} (?:reported|recorded|posted) {_STATISTIC} (?:of|at) {_INR}",
+))
+_MOVE = r"(?P<direction>rose|grew|increased|expanded|declined|fell|decreased|dropped)"
+_CHANGE = r"(?P<changeunit>%|per cent|percent|percentage points|basis points|bps)"
+_BASELINE = r"(?P<comparison>year[- ]on[- ]year|quarter[- ]on[- ]quarter|yoy|qoq)"
+_DIRECTIONS = tuple(re.compile(p) for p in (
+    rf"{_ISSUER}(?:['’]s)? {_STATISTIC} {_MOVE} by {_NUMBER}\s*{_CHANGE} {_BASELINE} (?:in|for) {_PERIOD}",
+    rf"{_ISSUER}(?:['’]s)? {_STATISTIC} (?:in|for) {_PERIOD} {_MOVE} by {_NUMBER}\s*{_CHANGE} {_BASELINE}",
+    rf"{_ISSUER}(?:['’]s)? {_STATISTIC} {_MOVE} {_NUMBER}\s*{_CHANGE} {_BASELINE} (?:in|for) {_PERIOD}",
+))
+_DISCLOSURE = re.compile(
+    rf"{_ISSUER} (?:has )?(?:informed|notified|advised) (?:the )?exchange (?:about|of|regarding|on) "
+    r"(?P<object>[\w][\w .,&%'₹()/\-]{2,300})", re.IGNORECASE,
+)
+_CONFIRMATION = re.compile(
+    rf"{_ISSUER} (?P<verb>confirmed|denied) that (?P<object>[\w][\w .,&%'₹()/\-]{{2,300}})", re.IGNORECASE,
+)
+_EVENT = re.compile(
+    rf"{_ISSUER} (?:has )?(?P<negation>did not )?"
+    r"(?P<verb>approved|authorized|authorised|approve|authorize|authorise|rejected|reject|"
+    r"signed|executed|sign|execute|opened|open|commissioned|commission|completed|complete|"
+    r"acquired|acquire|launched|launch|appointed|appoint|declared|declare|suspended|suspend|"
+    r"resumed|resume|terminated|terminate) (?P<object>[\w][\w .,&%'₹()/\-]{2,300})",
+    re.IGNORECASE,
+)
+_POLICY = re.compile(
+    rf"(?P<bank>rbi|(?:the )?reserve bank of india|(?:the )?rbi monetary policy committee) "
+    r"(?P<action>kept|held|retained|maintained|left|raised|increased|cut|reduced|lowered) "
+    r"(?:the )?(?P<rate>policy repo rate|repo rate|reverse repo rate|standing deposit facility rate|"
+    rf"marginal standing facility rate|cash reserve ratio)(?: unchanged)? (?:at|to) {_NUMBER}\s*(?:%|percent|per cent)"
+    rf"(?: on (?P<day>{_DAY}))?",
+)
+_DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
+_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=;)\s+")
+_SCALE_VALUES = {"lakh": 100_000, "crore": 10_000_000, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_MONTHS = {name: index for index, name in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"), 1
+)}
+_NOUNS = {"net income": "net profit", "net profit after tax": "net profit", "profit after tax": "net profit", "pat": "net profit"}
+_VERBS = {
+    written: canonical
+    for canonical, forms in {
+        "approve": ("approve", "approved", "authorized", "authorised", "authorize", "authorise"),
+        "reject": ("reject", "rejected"),
+        "sign": ("signed", "sign", "executed", "execute"),
+        "open": ("opened", "open"),
+        "commission": ("commissioned", "commission"),
+        "complete": ("completed", "complete"),
+        "acquire": ("acquired", "acquire"),
+        "launch": ("launched", "launch"),
+        "appoint": ("appointed", "appoint"),
+        "declare": ("declared", "declare"),
+        "suspend": ("suspended", "suspend"),
+        "resume": ("resumed", "resume"),
+        "terminate": ("terminated", "terminate"),
+    }.items()
+    for written in forms
+}
+
+
+def normalize_quote(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", value).split()).removesuffix(".")
+
+
+def _issuer(value: str) -> str:
+    return re.sub(r" (?:limited|ltd\.?)$", "", value.casefold()).removesuffix("'s").removesuffix("’s")
+
+
+def _date(value: str) -> str | None:
+    value = value.lower().replace(",", "")
+    try:
+        if "-" in value:
+            return date.fromisoformat(value).isoformat()
+        fields = value.split()
+        if len(fields) != 3:
+            return None
+        if fields[0].isdigit() or fields[0][0].isdigit():
+            number, month, year = fields
+        else:
+            month, number, year = fields
+        day = int(re.sub(r"(?:st|nd|rd|th)$", "", number))
+        month_id = next((i for name, i in _MONTHS.items() if name == month or name[:3] == month), None)
+        return date(int(year), month_id, day).isoformat() if month_id else None
+    except ValueError:
+        return None
+
+
+def _period(value: str) -> str | None:
+    value = value.removeprefix("the ").replace("fy ", "fy").replace(" of fy", " fy")
+    for index, word in enumerate(("first", "second", "third", "fourth"), 1):
+        value = value.replace(f"{word} quarter fy", f"q{index} fy")
+    if match := _DATES.search(value):
+        normalized = _date(match.group())
+        return f"{value.split()[0]} ended {normalized}" if normalized else None
+    return value
+
+
+def _object(value: str) -> str:
+    # Preserve case for measured objects. For example, mW and MW must differ.
+    with_dates = _DATES.sub(lambda match: _date(match.group()) or match.group(), value)
+    return with_dates if any(char.isdigit() for char in with_dates) else with_dates.casefold()
+
+
+def _decimal(value: str) -> Decimal | None:
+    number = value.replace(",", "")
+    return Decimal(number) if len(number) <= 20 else None
+
+
+def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
+    lower = text.casefold()
+    for pattern in _METRICS:
+        if metric := pattern.fullmatch(lower):
+            p = metric.groupdict()
+            if not re.search(r"^(?:inr|rs\.?\s*\d|₹)|\brupees$", p["amount"]):
+                return None
+            amount, period = _decimal(p["number"]), _period(p["period"])
+            if amount is None or period is None:
+                return None
+            return (("level", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period),
+                    amount * _SCALE_VALUES[p["unit"].removesuffix("s")])
+    for pattern in _DIRECTIONS:
+        if change := pattern.fullmatch(lower):
+            p = change.groupdict()
+            amount, period = _decimal(p["number"]), _period(p["period"])
+            if amount is None or amount < 0 or period is None:
+                return None
+            unit = p["changeunit"]
+            if unit in {"basis points", "bps"}:
+                amount, unit = amount / 100, "percentage points"
+            if unit != "percentage points":
+                unit = "percent"
+            comparison = p["comparison"]
+            comparison = "yoy" if comparison.startswith("year") or comparison == "yoy" else "qoq"
+            if p["direction"] in {"declined", "fell", "decreased", "dropped"}:
+                amount = -amount
+            return (("change", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period,
+                     comparison, unit), amount)
+    if policy := _POLICY.fullmatch(lower):
+        p = policy.groupdict()
+        amount, day = _decimal(p["number"]), _date(p["day"]) if p["day"] else ""
+        if amount is None or amount < 0 or day is None:
+            return None
+        verb = p["action"]
+        action = "retained" if verb in {"kept", "held", "retained", "maintained", "left"} else (
+            "raised" if verb in {"raised", "increased"} else "cut"
+        )
+        return (("policy-rate", "rbi", p["rate"].removeprefix("policy "), action, day), amount)
+    if found := _DISCLOSURE.fullmatch(text):
+        obj = _object(found["object"])
+        if obj in {"action(s) taken or orders passed", "actions taken or orders passed", "actions or orders"}:
+            obj = "actions taken or orders passed"
+        return (("disclosed-to-exchange", _issuer(found["subject"]), obj), True)
+    if found := _CONFIRMATION.fullmatch(text):
+        return (("confirmed", _issuer(found["subject"]), _object(found["object"])), found["verb"].casefold() == "confirmed")
+    if found := _EVENT.fullmatch(text):
+        verb = found["verb"].casefold()
+        if verb in {"execute", "executed"} and not re.search(
+            r"\b(?:agreement|contract|memorandum)\b", found["object"], re.IGNORECASE
+        ):
+            return None
+        # A conditional event must retain its conditions verbatim in the object.
+        return ((_VERBS[verb], _issuer(found["subject"]), _object(found["object"])),
+                found["negation"] is None)
+    return None
+
+
+@lru_cache(maxsize=512)
+def extract_claims(value: str) -> tuple[Claim, ...]:
+    """Parse a passage only if every clause is covered by a closed form.
+
+    Keep exact character spans. An unknown adjacent sentence can carry a
+    qualification, so partial parsing stays outside the corroboration path.
+    """
+    parts = list(_SPLIT.finditer(value))
+    start = 0
+    claims = []
+    for end, following in [*((part.start(), part.end()) for part in parts), (len(value), len(value))]:
+        quote = value[start:end].strip().removesuffix(";")
+        offset = value.find(quote, start, end)
+        start = following
+        parsed = _parse(normalize_quote(quote)) if quote else None
+        if parsed is None:
+            return ()
+        scope, observation = parsed
+        claims.append(Claim(scope, observation, quote, offset, offset + len(quote)))
+    return tuple(claims)
+
+
+def compare_claims(source: tuple[Claim, ...], candidate: tuple[Claim, ...]) -> Verdict:
+    if not (source and candidate):
+        return "insufficient"
+    source_values = {}
+    for item in source:
+        source_values.setdefault(item.scope, set()).add(item.value)
+    offered = [source_values.get(item.scope, set()) for item in candidate]
+    if any(values and values != {item.value} for item, values in zip(candidate, offered, strict=True)):
+        return "contradicted"
+    if all(offered):
+        return "entailed"
+    return "insufficient"
+
+
+def citation_entailment(passage: str, statement: str) -> Verdict:
+    source, candidate = normalize_quote(passage), normalize_quote(statement)
+    if source and source == candidate:
+        return "entailed"
+    return compare_claims(extract_claims(passage), extract_claims(statement))

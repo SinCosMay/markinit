@@ -1,0 +1,181 @@
+import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck } from 'lucide-react'
+import { useState } from 'react'
+import type { Argument, Debate, InferenceTrace, ModelMetrics, Role, RunEvent, Thesis } from './contracts'
+import { Badge, Empty, InferenceBadge, Metric, Panel, RefList, number, timestamp } from './ui'
+
+const roles: Record<Role, { label: string; icon: typeof Bot }> = {
+  bull: { label: 'Bull', icon: TrendingUp },
+  bear: { label: 'Bear', icon: TrendingDown },
+  quant: { label: 'Quant', icon: Calculator },
+  skeptic: { label: 'Skeptic', icon: SearchCheck },
+  judge: { label: 'Judge', icon: Gavel },
+}
+
+export function Explanation({ thesis }: { thesis: Thesis }) {
+  const [language, setLanguage] = useState<'en' | 'hi'>('en')
+  const text = language === 'en' ? thesis.explanation_en : thesis.explanation_hi
+  return (
+    <div className="explanation">
+      <div className="explanation-head">
+        <h3>Explanation</h3>
+        <div className="segments" aria-label="Explanation language">
+          <button type="button" aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>English</button>
+          <button type="button" lang="hi" aria-pressed={language === 'hi'} onClick={() => setLanguage('hi')}>हिन्दी</button>
+        </div>
+      </div>
+      <p lang={language}>{text || (language === 'hi' ? 'व्याख्या उपलब्ध नहीं है।' : 'Explanation unavailable.')}</p>
+    </div>
+  )
+}
+
+function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
+  const labels = { live: 'Live model response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
+  const identity = [trace.provider, trace.model].filter(Boolean).join(' · ')
+  const usage = !compact && trace.latency_ms !== null
+    ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
+      ? ` · ${number(trace.input_tokens)} in · ${number(trace.output_tokens)} out` : ''}`
+    : null
+  return <p className="muted">{[labels[trace.source], identity, usage, trace.failure].filter(Boolean).join(' · ')}</p>
+}
+
+export function EventList({ events, compact = false }: { events: RunEvent[]; compact?: boolean }) {
+  if (!events.length) return null
+  return (
+    <ol className={compact ? 'timeline compact' : 'timeline'}>
+      {events.map((event, index) => (
+        <li key={event.seq > 0 ? 'seq-' + event.seq : 'event-' + index}>
+          <span className="timeline-dot" data-value={event.state} />
+          <div>
+            <div className="event-head"><strong>{event.actor}</strong><span>{event.stage}</span><Badge value={event.state} /></div>
+            <p>{event.message}</p>
+            {event.inference && <InferenceDetail trace={event.inference} compact={compact} />}
+            {!compact && event.argument && <code>Argument {event.argument.id}</code>}
+          </div>
+          <time dateTime={event.at}>{compact ? new Intl.DateTimeFormat('en-IN', {
+            hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Asia/Kolkata',
+          }).format(new Date(event.at)) : timestamp(event.at)}</time>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+export function argumentAnchor(id: string) {
+  return 'argument-' + encodeURIComponent(id)
+}
+
+function openArgument(id: string) {
+  const entry = document.getElementById(argumentAnchor(id))
+  entry?.focus()
+}
+
+export function ModelUsage({ metrics, detail }: { metrics?: ModelMetrics; detail?: string }) {
+  return <Panel title="Model usage" detail={detail}>
+    {metrics ? <div className="metric-grid four">
+      <Metric label="Requests" value={number(metrics.requests)} detail={`${number(metrics.failures)} failures`} />
+      <Metric label="Cache hits" value={number(metrics.cache_hits)} />
+      <Metric label="Tokens" value={number(metrics.input_tokens + metrics.output_tokens)} detail={`${number(metrics.input_tokens)} in · ${number(metrics.output_tokens)} out`} />
+      <Metric label="Cumulative call latency" value={`${number(metrics.latency_ms)} ms`} detail={metrics.estimated_cost_usd === null ? 'Cost unavailable' : `Estimated cost $${metrics.estimated_cost_usd.toPrecision(3)} USD`} />
+    </div> : <Empty icon={Bot} title="No model usage recorded" detail="Open a completed research run to see its debate metrics." />}
+  </Panel>
+}
+
+export function DebateView({ debate, events, pending, openEvidence }: {
+  debate?: Debate
+  events: RunEvent[]
+  pending: boolean
+  openEvidence: (id: string) => void
+}) {
+  const liveArguments = new Map<string, Argument>()
+  const execution = new Map<string, InferenceTrace>()
+  events.forEach(({ argument, inference }) => {
+    if (!argument) return
+    liveArguments.set(argument.id, argument)
+    if (inference) execution.set(argument.id, inference)
+  })
+  const argumentsShown = debate?.arguments ?? [...liveArguments.values()]
+  const [role, setRole] = useState<Role | 'all'>('all')
+  const visible = role === 'all' ? argumentsShown : argumentsShown.filter((argument) => argument.role === role)
+  const thesis = debate?.thesis
+
+  function showArgument(id: string) {
+    setRole('all')
+    requestAnimationFrame(() => openArgument(id))
+  }
+
+  return (
+    <div className="stack">
+      {thesis && (
+        <Panel title="Final thesis" action={<InferenceBadge mode={thesis.mode} />}>
+          <p className="muted">{{
+            frontier: 'Model responses supplied all openings, challenges, revisions, and the judgment.',
+            mixed: 'This debate combined model responses with cached stages or deterministic logic. The activity log shows each stage.',
+            deterministic: 'The debate used source screening and quantitative rules.',
+            replayed: 'This debate reused validated responses from a prior run.',
+          }[thesis.mode]}</p>
+          <p className="thesis-body">{thesis.summary}</p>
+          <div className="thesis-meta">
+            <div><h3>Supporting evidence</h3><RefList ids={thesis.evidence_ids} open={openEvidence} /></div>
+          </div>
+          {thesis.argument_ids.length > 0 && <div className="ref-block"><h3>Contributing arguments</h3><RefList ids={thesis.argument_ids} open={showArgument} /></div>}
+          {thesis.disagreements.length > 0 && <details className="expandable" open>
+            <summary>Open disagreements</summary><ul className="content-list">{thesis.disagreements.map((item, index) => <li key={index}>{item}</li>)}</ul>
+          </details>}
+          <Explanation thesis={thesis} />
+        </Panel>
+      )}
+      <Panel title={pending ? 'Live agent debate' : 'Debate record'} detail="Arguments, challenges, and evidence references." action={
+        argumentsShown.length > 0 && <label className="inline-select"><span>Role</span><select value={role} onChange={(event) => setRole(event.target.value as Role | 'all')}>
+          <option value="all">All roles</option>
+          {Object.entries(roles).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+        </select></label>
+      }>
+        {!visible.length ? (
+          <Empty icon={Bot} title={pending ? 'Waiting for the first argument' : 'No arguments to display'} detail={pending ? 'Incoming arguments appear as the run streams events.' : undefined} />
+        ) : <ol className="argument-list">
+          {visible.map((item) => {
+            const { label, icon: Icon } = roles[item.role]
+            const trace = execution.get(item.id)
+            return (
+              <li key={item.id} id={argumentAnchor(item.id)} tabIndex={-1}>
+                <span className="role-icon" data-role={item.role}><Icon size={19} aria-hidden="true" /></span>
+                <div className="argument-body">
+                  <div className="argument-title"><h3>{label}</h3><span>Round {item.round}</span><Badge value={item.stance} /></div>
+                  <code>{item.id}</code>
+                  {trace && <InferenceDetail trace={trace} />}
+                  <p>{item.analysis}</p>
+                  {!!item.claims?.length && <div className="ref-block"><h4>Evidence-backed statements</h4>
+                    {item.claims.map((claim) => <p key={claim.id}>{claim.statement}{' '}
+                      <button type="button" className="text-button" onClick={() => openEvidence(claim.evidence_id)}>View source</button>
+                    </p>)}
+                  </div>}
+                  <RefList ids={item.evidence_ids} open={openEvidence} />
+                  {item.challenges.length > 0 && <div className="ref-block"><h4>Challenges</h4><RefList ids={item.challenges} open={showArgument} /></div>}
+                  {item.revises && <div className="ref-block"><h4>Revises</h4><RefList ids={[item.revises]} open={showArgument} /></div>}
+                </div>
+              </li>
+            )
+          })}
+        </ol>}
+      </Panel>
+      {debate && <ModelUsage metrics={debate.metrics} />}
+    </div>
+  )
+}
+
+export function ActivityPanel({ events, pending, connection, open }: {
+  events: RunEvent[]
+  pending: boolean
+  connection: string
+  open: () => void
+}) {
+  return (
+    <Panel title="Run activity" detail={pending && connection === 'reconnecting' ? 'Reconnecting to run events' : 'Research and verification events'}
+      action={pending && <Badge value={connection === 'live' ? 'live' : 'running'} />}>
+      {events.length ? <EventList events={events.slice(-5).reverse()} compact /> : (
+        <Empty icon={Activity} title={pending ? 'Waiting for events' : 'No research activity'} detail="The event stream records what each stage returns." />
+      )}
+      {events.length > 0 && <button className="text-button panel-link" type="button" onClick={open}>View audit trail <span aria-hidden="true">↗</span></button>}
+    </Panel>
+  )
+}

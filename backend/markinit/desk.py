@@ -1,0 +1,513 @@
+"""Coordinate source retrieval, isolated debate, and auditable revisions."""
+
+import asyncio
+import logging
+import os
+import re
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from hashlib import sha256
+from json import dumps
+from pathlib import Path
+from subprocess import SubprocessError, run
+from time import monotonic
+
+from . import connectors
+from .contracts import (
+    Company, CompanyResearch, Debate, Document, Evidence, EvidenceGraph, Forecast,
+    MarketSeries, Portfolio, RunEvent, RunProvenance, ShockRequest, ShockResult, StressResult, utcnow,
+)
+from .compact_debate import deliberate_compact
+from .debate import deliberate
+from .evidence import assess, recover_publication
+from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
+from .inference_budget import InferenceBudget, live_inference_disabled
+from .market_input import MarketInput, benchmark_symbol
+from .quant import forecast, portfolio, validated_prices
+from .settings import ProviderSettings
+from .store import Store
+from .universe import COMPANIES
+
+log = logging.getLogger(__name__)
+INVALID = {"contradicted", "withdrawn", "quarantined", "unverified"}
+AgentEvent = Callable[[RunEvent], Awaitable[None]]
+
+
+def application_commit() -> str:
+    configured = os.getenv("MARKINIT_RELEASE", "").strip()
+    if configured:
+        return configured[:80]
+    try:
+        repo = Path(__file__).resolve().parents[2]
+        options = {"cwd": repo, "text": True, "capture_output": True, "check": True, "timeout": 2}
+        identity = run(["git", "rev-parse", "HEAD"], **options).stdout.strip()
+        changed = run(["git", "status", "--porcelain", "--untracked-files=no"], **options).stdout.strip()
+        return identity + ("-dirty" if changed else "")
+    except (OSError, SubprocessError):
+        return "unrecorded"
+
+
+class Desk:
+    def __init__(self, store: Store, settings: ProviderSettings | None = None):
+        self.store = store
+        self.settings = settings
+        self.release = application_commit()
+        self.tasks: dict[str, asyncio.Task] = {}
+        self._market_cache: dict[str, tuple[float, MarketSeries]] = {}
+        self._market_tasks: dict[str, asyncio.Task] = {}
+        self._workers = asyncio.Semaphore(3)
+        self._lineage_lock = asyncio.Lock()
+        self._market_input = MarketInput()
+        self._model_runs: deque[float] = deque()
+
+    def schedule(self, run_id: str, task: Callable[[], Awaitable[None]]):
+        self.tasks[run_id] = asyncio.create_task(self._execute(run_id, task))
+        self.tasks[run_id].add_done_callback(lambda _: self.tasks.pop(run_id, None))
+
+    async def close(self):
+        tasks = [*self.tasks.values(), *self._market_tasks.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _execute(self, run_id: str, task: Callable[[], Awaitable[None]]):
+        try:
+            async with self._workers:
+                self.store.state(run_id, "running")
+                async with asyncio.timeout(125):
+                    await task()
+        except asyncio.CancelledError:
+            self.store.state(run_id, "failed", "Service stopped during this run.")
+            raise
+        except TimeoutError:
+            self.store.event(run_id, RunEvent(
+                stage="run", actor="desk", state="failed", message="Run exceeded its execution budget."
+            ))
+            self.store.state(run_id, "failed", "Run exceeded its execution budget.")
+        except Exception:
+            log.exception("Run %s failed", run_id)
+            self.store.event(run_id, RunEvent(
+                stage="run", actor="desk", state="failed", message="Analysis could not be completed."
+            ))
+            self.store.state(run_id, "failed", "Analysis could not be completed. Start a new run.")
+
+    def event_sink(self, run_id: str) -> AgentEvent:
+        async def emit(event: RunEvent):
+            self.store.event(run_id, event)
+
+        return emit
+
+    async def _download_market(self, symbol: str) -> MarketSeries:
+        async with asyncio.timeout(24):
+            series = await self._market_input.get(symbol) or await connectors.fetch_market(symbol)
+        if series.symbol != symbol or not series.bars:
+            raise ValueError("Market provider returned an invalid or empty series")
+        self._market_cache[symbol] = (monotonic(), series)
+        return series
+
+    async def market(self, symbol: str, refresh: bool) -> MarketSeries:
+        cached = self._market_cache.get(symbol)
+        if cached and not refresh and monotonic() - cached[0] < 900:
+            return cached[1]
+        if symbol not in self._market_tasks:
+            task = asyncio.create_task(self._download_market(symbol))
+            self._market_tasks[symbol] = task
+
+            def cleanup(done):
+                self._market_tasks.pop(symbol, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(cleanup)
+        try:
+            return await asyncio.shield(self._market_tasks[symbol])
+        except (TimeoutError, OSError, LookupError, ValueError, connectors.ConnectorUnavailable):
+            stored = cached[1] if cached else self.store.latest_market(symbol)
+            if stored is None or (utcnow() - stored.retrieved_at).total_seconds() > 10 * 86_400:
+                raise
+            return stored
+
+    async def documents(self, company: Company) -> tuple[list[Document], list[str]]:
+        try:
+            async with asyncio.timeout(18):
+                documents, warnings = await connectors.fetch_documents(company)
+            return [doc for doc in documents if doc.origin == "connector"], warnings
+        except Exception as exc:
+            log.info("Source refresh failed for %s (%s)", company.symbol, type(exc).__name__)
+            return [], ["Disclosure, macro and news sources could not be refreshed."]
+
+    def portfolio_with_marks(
+        self, markets: dict[str, MarketSeries], forecasts: dict[str, Forecast]
+    ) -> Portfolio:
+        companies = list(COMPANIES.values())
+        history = self.store.paper_history()
+        last = history[-1] if history else None
+        benchmark = markets.get(benchmark_symbol())
+        session = max(validated_prices(benchmark)[0], default=None) if benchmark else None
+        equity = [mark["equity"] for mark in history]
+        saved = last["allocation"] if last else None
+        if session is None or (last and session.isoformat() <= last["day"]):
+            return saved or portfolio(companies, forecasts, equity_history=equity)
+        prices = {}
+        for symbol, series in markets.items():
+            if symbol in COMPANIES and (close := validated_prices(series)[0].get(session)) is not None:
+                prices[symbol] = close
+        held = last["weights"] if last else {}
+        if any(symbol not in prices or symbol not in last["prices"] for symbol in held):
+            candidate = saved or portfolio(companies, {}, equity_history=equity)
+            return candidate.model_copy(update={"notes": [
+                *candidate.notes, "Paper equity awaits matching closing prices for held positions."
+            ]})
+        next_equity = 100.0
+        if last:
+            # Only weights recorded on the preceding mark may earn this period's returns.
+            next_equity = last["equity"] * (
+                1 + sum(weight * (prices[symbol] / last["prices"][symbol] - 1)
+                        for symbol, weight in held.items())
+            )
+        candidates = {symbol: item for symbol, item in forecasts.items()
+                      if symbol in prices and item.as_of == session}
+        result = portfolio(companies, candidates, equity_history=[*equity, next_equity])
+        self.store.mark_paper(session.isoformat(), next_equity, prices, result)
+        return result
+
+    @staticmethod
+    def used_evidence(debate: Debate, evidence: list[Evidence]) -> set[str]:
+        used = set(debate.thesis.evidence_ids).union(
+            evidence_id for argument in debate.arguments for evidence_id in argument.evidence_ids
+        )
+        by_id = {item.id: item for item in evidence}
+        pending = list(used)
+        while pending:
+            item = by_id.get(pending.pop())
+            if item:
+                for dependency in item.corroborates:
+                    if dependency not in used:
+                        used.add(dependency)
+                        pending.append(dependency)
+        return used
+
+    def graph_for(self, run_id: str) -> EvidenceGraph | None:
+        graph = self.store.graph(run_id)
+        return invalidate_graph(graph, self.store.invalid_graph_members(run_id)) if graph else None
+
+    def _publish_canonical(self, run_id: str, evidence: list[Evidence]) -> set[str]:
+        prior = {item.id: item for item in self.store.canonical()}
+        self.store.record_evidence(run_id, evidence)
+        effective = {item.id: item for item in self.store.canonical()}
+        return {
+            item.id for item in evidence if item.id in prior and prior[item.id].status == "verified"
+            and effective.get(item.id, item).status in INVALID
+        }
+
+    def _schedule_revisions(self, invalidated: set[str], triggering_run: str):
+        targets = {
+            run_id for evidence_id in invalidated for run_id in self.store.affected(evidence_id)
+        }
+        by_symbol: dict[str, list[str]] = {}
+        for run_id in targets:
+            if run_id != triggering_run and (run := self.store.get(run_id)):
+                if run["kind"] in {"research", "shock"}:
+                    symbols = {run["symbol"]}
+                    if run["kind"] == "shock" and run["result"]:
+                        symbols.update(run["result"]["affected_companies"])
+                    for symbol in symbols.intersection(COMPANIES):
+                        by_symbol.setdefault(symbol, []).append(run_id)
+        triggering = self.store.get(triggering_run)
+        if triggering and triggering["kind"] == "research":
+            for original_id in by_symbol.pop(triggering["symbol"], []):
+                self.store.link_revision(original_id, triggering_run, triggering_run)
+        for symbol, original_ids in by_symbol.items():
+            revision = self.store.create("research", symbol, triggering_run)
+            for original_id in original_ids:
+                self.store.link_revision(original_id, triggering_run, revision)
+            self.store.event(revision, RunEvent(
+                stage="lineage", actor="evidence", state="queued",
+                message=f"Recomputing after evidence changed in run {triggering_run}.",
+            ))
+            self.schedule(revision, lambda rid=revision, ticker=symbol: self.research(rid, ticker, False))
+        return len(targets)
+
+    async def debate(self, company, evidence, statistical, emit, *, fresh=False, run_id=None, allow_macro_only=False):
+        configs = ({} if live_inference_disabled() or self.settings is None else
+                   await self.settings.debate_configs())
+        if configs and any(configs.values()) and os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1":
+            now = monotonic()
+            while self._model_runs and now - self._model_runs[0] >= 3600:
+                self._model_runs.popleft()
+            configured = os.getenv("MARKINIT_MAX_MODEL_RUNS_PER_HOUR", "12")
+            limit = min(120, int(configured)) if configured.isascii() and configured.isdigit() and len(configured) < 5 else 12
+            if len(self._model_runs) >= limit:
+                configs = {}
+                await emit(RunEvent(
+                    stage="inference", actor="desk", state="degraded",
+                    message="Hourly deployment inference budget reached. Using deterministic debate.",
+                ))
+            else:
+                self._model_runs.append(now)
+        budget = InferenceBudget.from_env(self.store.path, run_id=run_id)
+        if configs:
+            if fresh:
+                configs = {role: replace(config, cache_size=0) if config else None for role, config in configs.items()}
+            return await deliberate_compact(
+                company, evidence, statistical, emit, configurations=configs, budget=budget,
+                require_company_evidence=not allow_macro_only,
+            )
+        return await deliberate(company, evidence, statistical, emit, configurations=configs, fresh=fresh, budget=budget)
+
+    def provenance(self, run_id: str, evidence: list[Evidence]) -> RunProvenance:
+        rows = [item.model_dump(mode="json") for item in sorted(evidence, key=lambda item: item.id)]
+        return RunProvenance(
+            application_commit=self.release,
+            evidence_snapshot_sha256=sha256(dumps(rows, sort_keys=True).encode()).hexdigest(),
+            created_at=self.store.get(run_id)["created_at"],
+        )
+
+    async def research(self, run_id: str, symbol: str, refresh: bool):
+        company = COMPANIES[symbol]
+        emit = self.event_sink(run_id)
+        await emit(RunEvent(
+            stage="ingestion", actor="evidence", state="running",
+            message="Retrieving exchange disclosures, RBI updates, financial headlines and market series.",
+        ))
+        benchmark = benchmark_symbol()
+        symbols = [*COMPANIES, benchmark]
+        (documents, warnings), market_results = await asyncio.gather(
+            self.documents(company),
+            asyncio.gather(*(self.market(ticker, refresh) for ticker in symbols), return_exceptions=True),
+        )
+        market = {}
+        for ticker, result in zip(symbols, market_results, strict=True):
+            if isinstance(result, MarketSeries):
+                market[ticker] = result
+                if ticker in (symbol, benchmark):
+                    age = (utcnow().date() - max(bar.date for bar in result.bars)).days
+                    if age > 4:
+                        warnings.append(f"{ticker} last available close is {age} calendar days old.")
+                    if (utcnow() - result.retrieved_at).total_seconds() > 1800:
+                        warnings.append(f"{ticker} uses a retained market snapshot retrieved "
+                                        f"{result.retrieved_at.isoformat()}.")
+            elif ticker in (symbol, benchmark):
+                warnings.append(f"{ticker} market history is unavailable from the configured source.")
+        async with self._lineage_lock:
+            batch = assess(documents, self.store.canonical())
+            invalidated = self._publish_canonical(run_id, [*batch.evidence, *batch.changed])
+            self._schedule_revisions(invalidated, run_id)
+        warnings.extend(batch.warnings)
+        admitted = self.store.canonical(symbol)
+        if not any(item.status == "verified" and symbol in item.symbols for item in admitted):
+            warnings.append("No independently verified company-specific disclosure; "
+                            "price history and available macro sources do not establish an issuer-specific thesis.")
+        await emit(RunEvent(
+            stage="evidence", actor="evidence", state="complete" if admitted else "degraded",
+            message=f"{sum(item.status == 'verified' for item in admitted)} verified passages, "
+                    f"{sum(item.status != 'verified' for item in admitted)} held for review.",
+        ))
+        forecasts = {
+            ticker: forecast(ticker, market.get(ticker), market.get(benchmark))
+            for ticker in COMPANIES
+        }
+        current = forecasts[symbol]
+        await emit(RunEvent(
+            stage="forecast", actor="quant", state="complete" if current.probability is not None else "degraded",
+            message="Walk-forward baseline evaluated." if current.probability is not None
+                    else "A statistical forecast could not be issued with the available market history.",
+        ))
+        for attempt in range(2):
+            debate = await self.debate(company, admitted, current, emit, fresh=refresh, run_id=run_id)
+            async with self._lineage_lock:
+                latest = self.store.canonical(symbol)
+                if self.used_evidence(debate, admitted) - {item.id for item in latest if item.status == "verified"}:
+                    if attempt == 0:
+                        admitted = latest
+                        await emit(RunEvent(
+                            stage="lineage", actor="evidence", state="running",
+                            message="Evidence changed during debate. Repeating analysis against the latest sources.",
+                        ))
+                        continue
+                    raise RuntimeError("Evidence changed twice during debate")
+                paper = self.portfolio_with_marks(market, forecasts)
+                history = self.store.forecast_history(symbol)
+                if current.probability is not None and current.id not in {item.id for item in history}:
+                    history = [current, *history][:24]
+                payload = CompanyResearch(
+                    run_id=run_id, company=company, market=market.get(symbol), evidence=latest,
+                    forecast=current, forecast_history=history, portfolio=paper, debate=debate, warnings=warnings,
+                    provenance=self.provenance(run_id, latest),
+                )
+                graph = research_graph(run_id, latest, debate, forecasts, market, paper, symbol)
+                await emit(RunEvent(
+                    stage="run", actor="desk", state="complete",
+                    message="Research, forecast, paper risk and provenance are recorded.",
+                ))
+                self.store.complete(
+                    run_id, payload, graph, current, self.used_evidence(debate, latest),
+                    {market_node_id(series): series for series in market.values()},
+                )
+                return
+
+    @staticmethod
+    def shock_companies(shock: ShockRequest, focus: Company) -> list[Company]:
+        body = f"{shock.title} {shock.text}"
+        matched = [
+            company for company in COMPANIES.values()
+            if re.search(rf"(?<!\w)(?:{re.escape(company.symbol)}|{re.escape(company.name)})(?!\w)", body, re.I)
+        ]
+        return matched or [focus]
+
+    async def shock(self, run_id: str, baseline: CompanyResearch, shock: ShockRequest):
+        emit = self.event_sink(run_id)
+        affected = self.shock_companies(shock, baseline.company)
+        targets = [baseline.company, *(company for company in affected if company != baseline.company)]
+        sectors = sorted({company.sector for company in affected})
+        submission = Document(
+            source_url=shock.source_url, title=shock.title, text=shock.text, published_at=shock.published_at,
+            symbols=[company.symbol for company in affected], hypothetical=shock.hypothetical,
+        )
+        await emit(RunEvent(
+            stage="shock", actor="evidence", state="running",
+            message="Checking the submission against stored evidence and independently retrieved disclosures.",
+        ))
+        warnings: list[str] = []
+        invalidated = set()
+        if not shock.hypothetical:
+            sources = await asyncio.gather(*(self.documents(company) for company in targets[:3]))
+            docs = [doc for items, notes in sources for doc in items]
+            if submission.source_url:
+                docs.extend(await connectors.fetch_matching_filing(docs, str(submission.source_url)))
+            async with self._lineage_lock:
+                warnings.extend(dict.fromkeys(note for _, notes in sources for note in notes))
+                refresh = assess(docs, self.store.canonical())
+                invalidated = self._publish_canonical(run_id, [*refresh.evidence, *refresh.changed])
+                warnings.extend(refresh.warnings)
+                revised_count = self._schedule_revisions(invalidated, run_id)
+        else:
+            revised_count = 0
+        canonical = self.store.canonical(baseline.company.symbol)
+        all_evidence = self.store.canonical()
+        submission = recover_publication(submission, all_evidence)
+        assessed = assess([submission], all_evidence)
+        evidence = assessed.evidence
+        statuses = {item.status for item in evidence}
+        if shock.hypothetical and "quarantined" not in statuses:
+            status = "hypothetical"
+        elif statuses.intersection({"quarantined", "contradicted", "withdrawn"}):
+            status = next(value for value in ("quarantined", "contradicted", "withdrawn") if value in statuses)
+        elif statuses == {"verified"}:
+            status = "verified"
+        else:
+            status = "unverified"
+        # A confirmed submission is represented by its connector passages in deliberation.
+        # Use the same admitted material as the baseline unless the source refresh changed it.
+        def trust_snapshot(items):
+            return {item.id: (item.content_hash, item.credibility, tuple(item.corroborates))
+                    for item in items if item.status == "verified"}
+
+        changed = not shock.hypothetical and trust_snapshot(baseline.evidence) != trust_snapshot(canonical)
+        statistical = baseline.forecast
+        paper = baseline.portfolio
+        scenario_impact = None
+        reasons = []
+        if shock.hypothetical:
+            if status == "quarantined":
+                reasons.append("The submitted scenario contains detected instructions and is quarantined.")
+            reasons.append("The scenario is hypothetical. The issued forecast and paper portfolio remain as recorded.")
+            if shock.return_shock_pct is not None and status == "hypothetical":
+                tickers = {company.symbol for company in affected}
+                scenario_impact = sum(
+                    position.weight * shock.return_shock_pct for position in paper.positions
+                    if position.symbol in tickers
+                )
+                paper = paper.model_copy(update={
+                    "id": f"scenario:{run_id}", "stress": [
+                        *paper.stress, StressResult(name="Submitted hypothetical", return_pct=scenario_impact)
+                    ]
+                })
+        elif status == "verified":
+            reasons.append("Independently retrieved passages corroborated the submitted event.")
+        else:
+            reasons.append("The submission did not satisfy the evidence policy. It is held outside the factual thesis.")
+        if invalidated:
+            reasons.append(f"Source validation changed {len(invalidated)} passage(s) across {revised_count} earlier run(s).")
+        reasons.append("The statistical forecast and recorded holdings use the baseline market snapshot.")
+        await emit(RunEvent(
+            stage="verification", actor="evidence", state="complete", message=f"Submission classified as {status}.",
+        ))
+        debate = baseline.debate
+        if changed:
+            debate = await self.debate(
+                baseline.company, canonical, statistical, emit, run_id=run_id,
+                allow_macro_only=status == "verified",
+            )
+            if debate.thesis == baseline.debate.thesis:
+                reasons.append("The rerun retained the same thesis and reviewed evidence.")
+            else:
+                reasons.append("The judge's revised assessment reflects the refreshed admitted passages.")
+        else:
+            await emit(RunEvent(
+                stage="deliberation", actor="judge", state="complete",
+                message="The admitted evidence set did not change. The recorded debate is retained.",
+            ))
+        reasons.extend(dict.fromkeys([*warnings, *assessed.warnings]))
+        async with self._lineage_lock:
+            all_current = self.store.canonical()
+            current_ids = {item.id for item in all_current if item.status == "verified"}
+            supporting_ids = {key for item in evidence if status == "verified" for key in item.corroborates}
+            if (not shock.hypothetical
+                and (self.used_evidence(debate, canonical) | supporting_ids) - current_ids):
+                raise RuntimeError("Evidence changed during shock validation. Submit the shock again.")
+            self.commit_shock(
+                run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
+                statistical, paper, scenario_impact, reasons, changed,
+                [item for item in all_current if item.id in supporting_ids],
+            )
+        await emit(RunEvent(
+            stage="shock", actor="desk", state="complete", message="Comparison and evidence trail recorded.",
+        ))
+
+    def commit_shock(
+        self, run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
+        statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
+    ):
+        graph_inputs = baseline.evidence if shock.hypothetical else [*canonical, *supporting_evidence]
+        source_evidence = list({item.id: item for item in graph_inputs}.values())
+        payload = ShockResult(
+            id=run_id, baseline_run_id=baseline.run_id, title=shock.title, status=status,
+            affected_companies=[company.symbol for company in affected], affected_sectors=sectors,
+            evidence=evidence, source_evidence=source_evidence, previous_forecast=baseline.forecast, revised_forecast=statistical,
+            previous_thesis=baseline.debate.thesis, revised_thesis=debate.thesis,
+            deliberation_rerun=deliberation_rerun,
+            previous_portfolio=baseline.portfolio, revised_portfolio=paper,
+            scenario_impact_pct=scenario_impact, reasons=reasons,
+            provenance=self.provenance(run_id, [*source_evidence, *evidence]),
+        )
+        unique = {item.id: item for item in [*graph_inputs, *evidence]}
+        graph = research_graph(
+            run_id, list(unique.values()), debate, {baseline.company.symbol: statistical},
+            {baseline.company.symbol: baseline.market} if baseline.market else {}, paper, baseline.company.symbol,
+        )
+        if baseline_graph := self.store.graph(baseline.run_id):
+            graph = include_baseline(graph, baseline_graph, baseline.portfolio.id, paper.id)
+        proof = {key for item in evidence if item.status == "verified" for key in item.corroborates}
+        self.store.complete(
+            run_id, payload, graph, evidence_used=self.used_evidence(debate, graph_inputs) | proof,
+            market_inputs={market_node_id(baseline.market): baseline.market} if baseline.market else {},
+        )
+
+    async def withdraw(self, evidence_id: str, reason: str) -> tuple[str, list[str]]:
+        async with self._lineage_lock:
+            item = next((item for item in self.store.canonical() if item.id == evidence_id), None)
+            if item is None:
+                raise KeyError(evidence_id)
+            revision_id = self.store.create("withdrawal", item.symbols[0] if item.symbols else "*")
+            revised = item.model_copy(update={"status": "withdrawn", "flags": [*item.flags, reason]})
+            self.store.record_evidence(revision_id, [revised])
+            affected = self.store.affected(evidence_id)
+            self.store.event(revision_id, RunEvent(
+                stage="lineage", actor="evidence", state="complete",
+                message=f"Withdrew {evidence_id}. Found {len(affected)} dependent run(s).",
+            ))
+            self.store.state(revision_id, "complete")
+            self._schedule_revisions({evidence_id}, revision_id)
+            return revision_id, affected

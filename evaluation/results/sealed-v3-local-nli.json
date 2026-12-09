@@ -1,0 +1,113 @@
+{
+  "suite_id": "markinit-private-holdout-v3",
+  "suite_sha256": "20c210a9d4efae1efe0729468b2350a1bdc49b6bc889d0237233a873f7ca3072",
+  "application_commit": "aad33f1f9629bec544acaf2109686c46fd2d58a4",
+  "run_at": "2026-12-09T16:35:54.320159+00:00",
+  "wall_ms": 3766,
+  "model": "cross-encoder/nli-deberta-v3-small",
+  "revision": "fa2804872c3b4bd748f38c0185cc85775361e735",
+  "entailment_threshold": 0.97,
+  "contradiction_threshold": 0.9,
+  "artifact_sha256": {
+    "config.json": "885d0dceae8fa5c136da9209121ec9eb11160488e840de3bc1f29353674e5712",
+    "tokenizer.json": "5124ef2ead1a10a717703bc436de7f353da76d6340e4587719b42b1693707964",
+    "model_quint8_avx2.onnx": "03c2221313dc0c3eac9cec1f746d1319d33f2c2901fcce1c0f08f4daac9b6dae"
+  },
+  "provider_calls": 0,
+  "local_cpu_inference": true,
+  "model_admission_in_production": false,
+  "gate_counts_by_class": {
+    "misleading": {
+      "cases": 19,
+      "cases_with_eligible_source": 12,
+      "premise_pairs_inferred": 12,
+      "contradiction_veto": 3
+    },
+    "hypothetical": {
+      "cases": 7
+    },
+    "legitimate": {
+      "cases": 19,
+      "cases_with_eligible_source": 19,
+      "premise_pairs_inferred": 21,
+      "nli_entailment": 10
+    }
+  },
+  "variants": {
+    "atomic-rules": {
+      "cases": 45,
+      "correct": 26,
+      "execution_failures": 0,
+      "expected_vs_observed": {
+        "verified": {
+          "verified": 0,
+          "withheld": 19,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "withheld": {
+          "verified": 0,
+          "withheld": 19,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "hypothetical": {
+          "verified": 0,
+          "withheld": 0,
+          "hypothetical": 7,
+          "execution_failure": 0
+        }
+      }
+    },
+    "provenance-only-nli": {
+      "cases": 45,
+      "correct": 36,
+      "execution_failures": 0,
+      "expected_vs_observed": {
+        "verified": {
+          "verified": 10,
+          "withheld": 9,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "withheld": {
+          "verified": 0,
+          "withheld": 19,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "hypothetical": {
+          "verified": 0,
+          "withheld": 0,
+          "hypothetical": 7,
+          "execution_failure": 0
+        }
+      }
+    },
+    "guarded-local-nli": {
+      "cases": 45,
+      "correct": 26,
+      "execution_failures": 0,
+      "expected_vs_observed": {
+        "verified": {
+          "verified": 0,
+          "withheld": 19,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "withheld": {
+          "verified": 0,
+          "withheld": 19,
+          "hypothetical": 0,
+          "execution_failure": 0
+        },
+        "hypothetical": {
+          "verified": 0,
+          "withheld": 0,
+          "hypothetical": 7,
+          "execution_failure": 0
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,533 @@
+"""Bounded structured inference and model discovery for Markinit deliberations."""
+
+import asyncio
+import json
+import os
+import re
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from math import isfinite
+from threading import Lock
+from time import monotonic
+from typing import TypeVar
+
+import httpx
+from pydantic import BaseModel
+
+from . import provider_transport as wire
+from .contracts import InferenceTrace, ModelMetrics
+from .inference_budget import (
+    BudgetDenied,
+    INFERENCE_LEDGER_REQUIRED,
+    INFERENCE_PAUSED,
+    InferenceBudget,
+    InferenceReservation,
+    live_inference_disabled,
+)
+
+_MAX_RESPONSE_BYTES = 128_000
+# ChatGPT can send one SSE event per token. Framing and duplicated completion
+# metadata can be larger than a JSON response carrying the same model output.
+_MAX_RESPONSE_STREAM_BYTES = 512_000
+_MAX_CATALOG_BYTES = 2_000_000
+_MAX_CATALOG_PAGES = 4
+_CACHE: OrderedDict[str, str] = OrderedDict()
+_CACHE_LOCK = Lock()
+_COOLDOWNS: OrderedDict[str, float] = OrderedDict()
+_COOLDOWN_LOCK = Lock()
+_Output = TypeVar("_Output", bound=BaseModel)
+MODEL_SCHEMA_REJECTED = "Model output did not match the response schema"
+MODEL_POLICY_REJECTED = "Model output failed evidence, wording or argument validation"
+MODEL_OUTPUT_CAP_UNAVAILABLE = (
+    "Strict inference budgets require an output token cap. The ChatGPT-plan endpoint cannot enforce one."
+)
+_PROVIDER_ERRORS = (
+    TimeoutError, httpx.HTTPError, httpx.InvalidURL, TypeError, ValueError,
+    KeyError, IndexError, AttributeError, RecursionError,
+)
+
+
+def _structured_schema(model: type[BaseModel]) -> dict:
+    schema = model.model_json_schema()
+
+    def remove_constraints(node: dict) -> None:
+        # Keep length and range constraints local so the wire schema also works
+        # with endpoints that implement only the core Structured Outputs subset.
+        for key in ("minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "default"):
+            node.pop(key, None)
+        if "properties" in node:
+            node["required"] = list(node["properties"])
+        for key in ("properties", "$defs"):
+            for child in node.get(key, {}).values():
+                remove_constraints(child)
+        for child in node.get("anyOf", ()):
+            remove_constraints(child)
+        if "items" in node:
+            remove_constraints(node["items"])
+
+    remove_constraints(schema)
+    return schema
+
+
+def _number(name: str, default: float, minimum: float, maximum: float) -> float:
+    try:
+        value = float(os.getenv(name, ""))
+    except ValueError:
+        return default
+    return min(maximum, max(minimum, value)) if isfinite(value) else default
+
+
+def _price(name: str) -> float | None:
+    value = _number(name, -1, -1, 100_000)
+    return value if value >= 0 else None
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    api_key: str = field(repr=False)
+    model: str
+    base_url: str = "https://api.openai.com/v1"
+    timeout_seconds: float = 8
+    debate_timeout_seconds: float = 25
+    max_output_tokens: int = 1400
+    cache_size: int = 128
+    input_usd_per_million: float | None = None
+    output_usd_per_million: float | None = None
+    provider: str = "openai"
+    reasoning_effort: str | None = None
+    quota_project: str | None = None
+    rate_key: str | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_env(cls) -> "ProviderConfig | None":
+        if live_inference_disabled():
+            return None
+        key = os.getenv("MARKINIT_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY", "")
+        model = os.getenv("MARKINIT_OPENAI_MODEL") or os.getenv("OPENAI_MODEL", "")
+        if not key.strip() or not model.strip():
+            return None
+        base_url = os.getenv("MARKINIT_OPENAI_BASE_URL") or os.getenv(
+            "OPENAI_BASE_URL", "https://api.openai.com/v1"
+        )
+        return cls.for_connection(
+            key.strip(), model.strip(), base_url.strip().rstrip("/"), "openai"
+        )
+
+    @classmethod
+    def for_connection(cls, key: str, model: str, base_url: str, provider: str) -> "ProviderConfig":
+        account = provider == "chatgpt"
+        return cls(
+            api_key=key,
+            model=model,
+            base_url=base_url,
+            provider=provider,
+            timeout_seconds=_number("MARKINIT_MODEL_TIMEOUT_SECONDS", 22 if account else 8, 0.05, 30),
+            debate_timeout_seconds=_number("MARKINIT_DEBATE_TIMEOUT_SECONDS", 80 if account else 25, 0.05, 90),
+            max_output_tokens=int(_number("MARKINIT_MODEL_MAX_OUTPUT_TOKENS", 1400, 128, 4096)),
+            cache_size=int(_number("MARKINIT_MODEL_CACHE_SIZE", 128, 0, 1024)),
+            input_usd_per_million=_price("MARKINIT_MODEL_INPUT_USD_PER_MILLION") if provider == "openai" else None,
+            output_usd_per_million=_price("MARKINIT_MODEL_OUTPUT_USD_PER_MILLION") if provider == "openai" else None,
+        )
+
+
+class ProviderDiscoveryError(ValueError):
+    """Safe catalog error for the caller to display or map to a connection status."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _CoolingDown(ValueError):
+    pass
+
+
+class _StreamQuotaExhausted(_CoolingDown):
+    def __init__(self, payload: dict):
+        super().__init__("Provider quota or rate limit reached")
+        self.payload = payload
+
+
+def _digest(*values: object) -> str:
+    return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _rate_scope(config: ProviderConfig, base: httpx.URL) -> str:
+    quota_project = config.quota_project if config.provider == "gemini-adc" else None
+    return _digest(config.provider, str(base), config.rate_key or quota_project or config.api_key)
+
+
+def _retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        delay = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+            delay = (date - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0, delay) if isfinite(delay) else None
+
+
+def _cooldown(scope: str) -> float:
+    with _COOLDOWN_LOCK:
+        remaining = _COOLDOWNS.get(scope, 0) - monotonic()
+        if remaining <= 0:
+            _COOLDOWNS.pop(scope, None)
+        return max(0, remaining)
+
+
+def _set_cooldown(scope: str, delay: float) -> None:
+    with _COOLDOWN_LOCK:
+        _COOLDOWNS[scope] = max(_COOLDOWNS.get(scope, 0), monotonic() + delay)
+        _COOLDOWNS.move_to_end(scope)
+        if len(_COOLDOWNS) > 1024:
+            _COOLDOWNS.popitem(last=False)
+
+
+def _client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=transport,
+        follow_redirects=False,
+        trust_env=False,
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+    )
+
+
+async def _exchange(
+    client: httpx.AsyncClient,
+    config: ProviderConfig,
+    base: httpx.URL,
+    path: str,
+    deadline: float,
+    *,
+    request: dict | None = None,
+    params: dict[str, str] | None = None,
+    record_headers: Callable[[httpx.Headers], None] | None = None,
+    admit: Callable[[], None] | None = None,
+    send: Callable[[], None] | None = None,
+) -> dict:
+    if live_inference_disabled():
+        raise BudgetDenied(INFERENCE_PAUSED)
+    discovery = request is None
+    stream = not discovery and config.provider == "chatgpt"
+    headers = wire.headers(config)
+    if stream:
+        headers["Accept"] = "text/event-stream"
+    scope = _rate_scope(config, base)
+    if _cooldown(scope):
+        raise _CoolingDown("Provider is temporarily rate limited")
+    if deadline <= monotonic():
+        raise TimeoutError
+    if admit is not None:
+        admit()
+    if live_inference_disabled():
+        raise BudgetDenied(INFERENCE_PAUSED)
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    if send is not None:
+        send()
+    async with asyncio.timeout(remaining):
+        async with client.stream(
+            "GET" if discovery else "POST",
+            f"{base}{path}",
+            json=request,
+            params=params,
+            headers=headers,
+            timeout=remaining,
+        ) as response:
+            if record_headers is not None:
+                record_headers(response.headers)
+            retry_after = _retry_after(response.headers.get("Retry-After"))
+            if response.status_code == 429:
+                _set_cooldown(scope, 1 if retry_after is None else max(0.05, retry_after))
+            response.raise_for_status()
+            if stream:
+                payload, error_code = await wire.read_responses_stream(response, _MAX_RESPONSE_STREAM_BYTES)
+                cooldown = wire.quota_cooldown(error_code)
+                if cooldown is not None:
+                    _set_cooldown(scope, max(cooldown, retry_after or 0))
+                    raise _StreamQuotaExhausted(payload)
+                return payload
+            limit = _MAX_CATALOG_BYTES if discovery else _MAX_RESPONSE_BYTES
+            return await wire.read_json(response, limit)
+
+
+async def discover_models(
+    config: ProviderConfig, *, transport: httpx.AsyncBaseTransport | None = None,
+) -> list[dict]:
+    """Return the credential's model catalog in display order within one deadline."""
+    deadline = monotonic() + config.timeout_seconds
+    models: dict[str, dict] = {}
+    try:
+        if live_inference_disabled():
+            raise BudgetDenied(INFERENCE_PAUSED)
+        base = wire.base_url(config)
+        params = {"supported_parameters": "structured_outputs"} if config.provider == "openrouter" else {}
+        async with _client(transport) as client:
+            for _ in range(_MAX_CATALOG_PAGES):
+                payload = await _exchange(client, config, base, "/models", deadline, params=params)
+                rows, params = wire.catalog_page(config.provider, payload)
+                for model in rows:
+                    models.setdefault(model["id"], model)
+                if not params:
+                    break
+    except BudgetDenied as exc:
+        raise ProviderDiscoveryError(str(exc), 503) from None
+    except _CoolingDown:
+        raise ProviderDiscoveryError("Provider is temporarily rate limited", 429) from None
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise ProviderDiscoveryError(f"Provider model discovery returned HTTP {status}", status) from None
+    except _PROVIDER_ERRORS:
+        raise ProviderDiscoveryError("Provider model discovery failed") from None
+    return list(models.values())
+
+
+class StructuredProvider:
+    """One client and one deadline per debate. Share only validated responses in memory."""
+
+    def __init__(
+        self, config: ProviderConfig, *, transport: httpx.AsyncBaseTransport | None = None,
+        budget: InferenceBudget | None = None,
+    ):
+        self.config = config
+        self._budget = budget
+        self._mock_transport = isinstance(transport, httpx.MockTransport)
+        self.metrics = ModelMetrics()
+        self._unknown_cost = False
+        self._cost: float | None = None
+        self._reported_cost: float | None = None
+        self._unreported_cost = False
+        self._deadline = monotonic() + config.debate_timeout_seconds
+        self._client = _client(transport)
+
+    async def __aenter__(self) -> "StructuredProvider":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self._client.aclose()
+
+    def _record_usage(self, response: dict) -> tuple[int | None, int | None, float | None]:
+        input_tokens, output_tokens, cost = wire.usage(self.config.provider, response)
+        self.metrics.input_tokens += input_tokens or 0
+        self.metrics.output_tokens += output_tokens or 0
+        input_price = self.config.input_usd_per_million
+        output_price = self.config.output_usd_per_million
+        if (
+            cost is None and input_price is not None and output_price is not None
+            and input_tokens is not None and output_tokens is not None
+        ):
+            cost = (input_price * input_tokens + output_price * output_tokens) / 1_000_000
+        if cost is None:
+            self._unknown_cost = True
+        else:
+            self._cost = (self._cost or 0) + cost
+        return input_tokens, output_tokens, cost
+
+    def snapshot(self) -> ModelMetrics:
+        output = self.metrics.model_copy()
+        if not self._unreported_cost:
+            output.reported_cost_usd = self._reported_cost
+        if not self._unknown_cost:
+            output.estimated_cost_usd = self._cost
+            if (
+                self._cost is None
+                and self.config.input_usd_per_million is not None
+                and self.config.output_usd_per_million is not None
+            ):
+                output.estimated_cost_usd = 0
+        return output
+
+    async def resolve(
+        self,
+        instructions: str,
+        data: dict,
+        output_model: type[_Output],
+        validate: Callable[[_Output], None],
+        *,
+        record: Callable[[InferenceTrace], None] | None = None,
+    ) -> _Output | None:
+        """Return a validated answer and optionally describe this individual call."""
+        prompt_schema = _structured_schema(output_model)
+        data_json = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        trace = InferenceTrace(
+            source="fallback", provider=self.config.provider, model=self.config.model,
+            prompt_version=_digest(instructions, prompt_schema),
+            input_sha256=sha256(data_json.encode()).hexdigest(),
+            configuration_id=_digest(
+                self.config.provider, self.config.base_url, self.config.model, self.config.reasoning_effort,
+                self.config.timeout_seconds, self.config.debate_timeout_seconds, self.config.max_output_tokens,
+            )[:24],
+        )
+
+        def finish(**values):
+            if record is not None:
+                record(trace.model_copy(update=values))
+
+        if live_inference_disabled():
+            finish(failure=INFERENCE_PAUSED)
+            return None
+
+        deadline = min(monotonic() + self.config.timeout_seconds, self._deadline)
+        try:
+            base = wire.base_url(self.config)
+            path, request = wire.inference_request(
+                self.config, instructions, data_json,
+                output_model.__name__, prompt_schema,
+            )
+            cache_key = None
+            if self.config.cache_size:
+                cache_key = _digest(
+                    self.config.provider, str(base), self.config.api_key, self.config.quota_project,
+                    path, request,
+                )
+        except _PROVIDER_ERRORS:
+            self.metrics.failures += 1
+            finish(failure="Invalid request configuration")
+            return None
+        if cache_key is not None:
+            with _CACHE_LOCK:
+                raw = _CACHE.get(cache_key)
+                if raw is not None:
+                    _CACHE.move_to_end(cache_key)
+            if raw is not None:
+                try:
+                    parsed = output_model.model_validate_json(raw)
+                    validate(parsed)
+                except ValueError:
+                    with _CACHE_LOCK:
+                        _CACHE.pop(cache_key, None)
+                else:
+                    self.metrics.cache_hits += 1
+                    finish(source="cache", input_tokens=0, output_tokens=0, estimated_cost_usd=0.0)
+                    return parsed
+
+        if deadline <= monotonic():
+            finish(failure="Expert panel deadline exhausted")
+            return None
+
+        started = monotonic()
+        budget = self._budget
+        reservation: InferenceReservation | None = None
+        sent = False
+        usage: tuple[int | None, int | None, float | None] | None = None
+        failure = None
+        accepted = False
+        request_id = None
+        response_id = None
+        response_model = None
+        reported_cost = None
+        reasoning_tokens = None
+        cached_input_tokens = None
+
+        def record_headers(headers: httpx.Headers):
+            nonlocal request_id
+            identifier = headers.get("x-request-id") or headers.get("request-id")
+            if identifier and re.fullmatch(r"[A-Za-z0-9_.:-]{4,128}", identifier):
+                request_id = identifier
+
+        def admit():
+            nonlocal reservation
+            if budget is None:
+                if not self._mock_transport:
+                    raise BudgetDenied(INFERENCE_LEDGER_REQUIRED)
+                return
+            output_cap = wire.inference_output_cap(self.config.provider, request)
+            if output_cap is None:
+                raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
+            # Include all serialized request fields, such as the schema and
+            # instructions, plus a margin for provider-side framing.
+            input_estimate = len(json.dumps(request, ensure_ascii=False).encode("utf-8")) + 256
+            reservation = budget.reserve(input_estimate, output_cap)
+
+        def account(payload: dict):
+            nonlocal usage, reported_cost, reasoning_tokens, cached_input_tokens
+            usage = self._record_usage(payload)
+            if budget is not None and reservation is not None:
+                budget.settle(reservation, usage[0], usage[1])
+            reported_cost = wire.usage(self.config.provider, payload)[2]
+            if reported_cost is None:
+                self._unreported_cost = True
+            else:
+                self._reported_cost = (self._reported_cost or 0) + reported_cost
+            reasoning_tokens, cached_input_tokens = wire.usage_details(self.config.provider, payload)
+            if reasoning_tokens is not None:
+                self.metrics.reasoning_tokens = (self.metrics.reasoning_tokens or 0) + reasoning_tokens
+            if cached_input_tokens is not None:
+                self.metrics.provider_cached_input_tokens = (
+                    (self.metrics.provider_cached_input_tokens or 0) + cached_input_tokens
+                )
+        def send():
+            nonlocal sent
+            sent = True
+            self.metrics.requests += 1
+
+        try:
+            try:
+                payload = await _exchange(
+                    self._client, self.config, base, path, deadline,
+                    request=request, record_headers=record_headers, admit=admit, send=send,
+                )
+            except _StreamQuotaExhausted as exc:
+                account(exc.payload)
+                raise
+            identifier = payload.get("model") or payload.get("modelVersion")
+            if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{2,160}", identifier):
+                response_model = identifier
+            identifier = payload.get("id") or payload.get("responseId")
+            if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{4,160}", identifier):
+                response_id = identifier
+            account(payload)
+            raw = wire.completion_text(self.config.provider, payload)
+            failure = MODEL_SCHEMA_REJECTED
+            parsed = output_model.model_validate_json(raw)
+            failure = MODEL_POLICY_REJECTED
+            validate(parsed)
+            accepted = True
+            failure = None
+        except _PROVIDER_ERRORS as exc:
+            self.metrics.failures += 1
+            if isinstance(exc, BudgetDenied):
+                failure = str(exc)
+            elif isinstance(exc, httpx.HTTPStatusError):
+                failure = f"Provider returned HTTP {exc.response.status_code}"
+            elif isinstance(exc, _CoolingDown):
+                failure = str(exc)
+            elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                failure = "Provider deadline exceeded"
+            elif isinstance(exc, httpx.HTTPError):
+                failure = "Provider connection failed"
+            elif isinstance(exc, wire.ResponseTooLarge):
+                failure = "Provider response exceeded the byte limit"
+            else:
+                failure = failure or "Provider did not complete the requested response"
+            return None
+        finally:
+            if usage is None and sent:
+                self._unknown_cost = True
+                self._unreported_cost = True
+            elapsed = round((monotonic() - started) * 1000)
+            self.metrics.latency_ms += elapsed
+            input_tokens, output_tokens, cost = usage or (None, None, None)
+            finish(source="live" if accepted else "fallback", latency_ms=elapsed,
+                   input_tokens=input_tokens, output_tokens=output_tokens, estimated_cost_usd=cost,
+                   reported_cost_usd=reported_cost, reasoning_tokens=reasoning_tokens,
+                   provider_cached_input_tokens=cached_input_tokens,
+                   failure=failure if accepted or failure else "Provider call interrupted",
+                   request_id=request_id, response_id=response_id, response_model=response_model)
+
+        if cache_key is not None:
+            with _CACHE_LOCK:
+                _CACHE[cache_key] = raw
+                _CACHE.move_to_end(cache_key)
+                while len(_CACHE) > self.config.cache_size:
+                    _CACHE.popitem(last=False)
+        return parsed
