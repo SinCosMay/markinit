@@ -66,6 +66,7 @@ def row_for(engine: Desk, run_id: str, kind: str | None = None):
         result.get("market") or (result.get("forecast") or {}).get("probability") is not None
         or (result.get("previous_forecast") or {}).get("probability") is not None
         or (result.get("revised_forecast") or {}).get("probability") is not None
+        or result.get("policy_market_observation")
     ):
         raise HTTPException(410, "This archive relies on an inactive public market feed.")
     return row
@@ -109,7 +110,7 @@ def recorded(request: Request, symbol: str | None = Query(default=None, pattern=
     if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
         return None
     engine = desk(request)
-    row = engine.store.latest(symbol, frontier=True)
+    row = engine.store.latest(symbol, frontier=True, prefer_priced=True, allow_priced=public_market_enabled())
     if row is None:
         return None
     events = engine.store.events(row["id"])
@@ -198,6 +199,9 @@ def shock_status(run_id: str, request: Request):
             result["event_conditioned_forecast"] = None
             result["reasons"].insert(0, "A source used by the event-conditioned comparison changed. "
                                         "The comparison is held pending revalidation.")
+        observation = result.get("policy_market_observation")
+        if observation and observation["evidence_id"] in invalid:
+            result["policy_market_observation"] = None
     return {key: row[key] for key in ("state", "result", "error")}
 
 @router.get("/api/research/{run_id}/events")

@@ -33,6 +33,7 @@ class MarketSeries(Contract):
     retrieved_at: AwareDatetime
     bars: list[Bar]
     price_type: Literal["adjusted_close", "close"] = "close"
+    incomplete_sessions: list[date] = Field(default_factory=list, max_length=7)
 
 
 class Document(Contract):
@@ -260,6 +261,17 @@ class EventConditionedForecast(Contract):
     portfolio_relative_stress_pct: float
 
 
+class PolicyMarketObservation(Contract):
+    evidence_id: str
+    rate_change_bps: float
+    decision_day: date
+    previous_close: date
+    next_close: date
+    stock_return_pct: float
+    benchmark_return_pct: float
+    relative_return_pp: float
+
+
 class ShockResult(Contract):
     id: str
     baseline_run_id: str
@@ -272,6 +284,7 @@ class ShockResult(Contract):
     previous_forecast: Forecast
     revised_forecast: Forecast
     event_conditioned_forecast: EventConditionedForecast | None = None
+    policy_market_observation: PolicyMarketObservation | None = None
     previous_thesis: Thesis
     revised_thesis: Thesis
     deliberation_rerun: bool | None = None

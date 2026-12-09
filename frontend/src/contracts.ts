@@ -17,6 +17,7 @@ export interface MarketSeries {
   retrieved_at: string
   bars: Bar[]
   price_type: 'adjusted_close' | 'close'
+  incomplete_sessions?: string[]
 }
 
 export type EvidenceStatus = 'verified' | 'unverified' | 'quarantined' | 'contradicted' | 'withdrawn' | 'hypothetical'
@@ -246,6 +247,16 @@ export interface ShockResult {
     residual_interval: [number, number]
     focus_relative_stress_pct: number
     portfolio_relative_stress_pct: number
+  } | null
+  policy_market_observation?: {
+    evidence_id: string
+    rate_change_bps: number
+    decision_day: string
+    previous_close: string
+    next_close: string
+    stock_return_pct: number
+    benchmark_return_pct: number
+    relative_return_pp: number
   } | null
   previous_thesis: Thesis
   revised_thesis: Thesis

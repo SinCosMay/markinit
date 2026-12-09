@@ -44,6 +44,8 @@ def statement(sql):
     sql = sql.replace("MAX(reserved_output, COALESCE(actual_output, 0))", "GREATEST(reserved_output, COALESCE(actual_output, 0))")
     sql = sql.replace("json_extract(payload, '$.symbol')", "(payload::jsonb ->> 'symbol')")
     sql = sql.replace("json_extract(result, '$.debate.thesis.mode')", "(result::jsonb #>> '{debate,thesis,mode}')")
+    sql = sql.replace("json_extract(result, '$.forecast.probability')", "(result::jsonb #>> '{forecast,probability}')")
+    sql = sql.replace("json_extract(result, '$.market')", "(result::jsonb ->> 'market')")
     sql = sql.replace("ORDER BY rowid DESC", "ORDER BY seq DESC")
     return sql.replace("?", "%s")
 

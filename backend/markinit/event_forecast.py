@@ -1,7 +1,7 @@
 """Conservative pre-close conditioning on comparable RBI policy decisions."""
 
 from bisect import bisect_left
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from math import sqrt
 from statistics import mean, stdev
@@ -14,6 +14,7 @@ from .contracts import (
     Evidence,
     Forecast,
     MarketSeries,
+    PolicyMarketObservation,
     Portfolio,
 )
 from .quant import forecast, validated_prices
@@ -34,6 +35,32 @@ def repo_change(item: Evidence) -> tuple[date, float] | None:
         return None
     change = moves.pop()
     return (day, change) if 0 < abs(change) <= 150 else None
+
+
+def observe_policy_window(
+    stock: MarketSeries | None, benchmark: MarketSeries | None, decision: Evidence,
+) -> PolicyMarketObservation | None:
+    """Compare actual common closes near the decision date without attributing causality."""
+    event = repo_change(decision)
+    if not event or not stock or not benchmark or stock.price_type != benchmark.price_type:
+        return None
+    event_day, change = event
+    prices, _ = validated_prices(stock)
+    reference, _ = validated_prices(benchmark)
+    common = sorted(prices.keys() & reference.keys())
+    index = bisect_left(common, event_day)
+    if index == 0 or index == len(common):
+        return None
+    previous, next_close = common[index - 1:index + 1]
+    if next_close - previous > timedelta(days=7):
+        return None
+    stock_pct = 100 * (prices[next_close] / prices[previous] - 1)
+    benchmark_pct = 100 * (reference[next_close] / reference[previous] - 1)
+    return PolicyMarketObservation(
+        evidence_id=decision.id, rate_change_bps=change, decision_day=event_day,
+        previous_close=previous, next_close=next_close, stock_return_pct=stock_pct,
+        benchmark_return_pct=benchmark_pct, relative_return_pp=stock_pct - benchmark_pct,
+    )
 
 
 def condition_on_policy(

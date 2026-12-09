@@ -170,13 +170,16 @@ class Store:
             result["result"] = json.loads(result["result"])
         return result
 
-    def latest(self, symbol: str | None = None, *, frontier: bool = False) -> dict | None:
+    def latest(self, symbol: str | None = None, *, frontier: bool = False, prefer_priced: bool = False,
+               allow_priced: bool = True) -> dict | None:
         with self.connect() as conn:
             row = conn.execute(
                 """SELECT id FROM runs
                    WHERE kind='research' AND state='complete' AND result IS NOT NULL
                      AND (?=0 OR symbol=?)
                      AND (?=0 OR json_extract(result, '$.debate.thesis.mode')='frontier')
+                     AND (?=1 OR (json_extract(result, '$.forecast.probability') IS NULL
+                                  AND json_extract(result, '$.market') IS NULL))
                      AND NOT EXISTS (
                         SELECT 1 FROM graph_members AS m JOIN evidence_log AS e ON e.id=m.node_id
                         WHERE m.run_id=runs.id AND e.state != 'verified'
@@ -184,8 +187,9 @@ class Store:
                         AND EXISTS (SELECT 1 FROM graph_members AS used
                           WHERE used.run_id=runs.id AND used.node_id='used:' || e.id)
                      )
-                   ORDER BY created_at DESC LIMIT 1""",
-                (int(symbol is not None), symbol or "", int(frontier)),
+                   ORDER BY CASE WHEN ?=1 AND json_extract(result, '$.forecast.probability') IS NOT NULL
+                                 THEN 0 ELSE 1 END, created_at DESC LIMIT 1""",
+                (int(symbol is not None), symbol or "", int(frontier), int(allow_priced), int(prefer_priced)),
             ).fetchone()
         return self.get(row["id"]) if row else None
 

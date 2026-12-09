@@ -242,6 +242,16 @@ export default function ShockView({ baseline, result, events, pending, submit, g
             <ComparisonSide label={result.status === 'hypothetical' ? 'After · scenario' : 'After · assessed'} forecast={result.revised_forecast} thesis={result.revised_thesis} portfolio={result.revised_portfolio} recorded={result.deliberation_rerun !== true} openEvidence={openEvidence} />
           </div>
         </Panel>
+        {result.policy_market_observation && <Panel title="Observed market move around the policy decision"
+          detail={`Completed closes from ${date(result.policy_market_observation.previous_close)} to ${date(result.policy_market_observation.next_close)}`}>
+          <div className="metric-grid">
+            <Metric label="Stock return" value={points(result.policy_market_observation.stock_return_pct)} />
+            <Metric label="Benchmark return" value={points(result.policy_market_observation.benchmark_return_pct)} />
+            <Metric label="Relative return" value={`${result.policy_market_observation.relative_return_pp.toFixed(2)} pp`} />
+          </div>
+          <p className="muted">This comparison measures observed closes. It does not estimate how much of the move the decision caused.</p>
+          <RefList ids={[result.policy_market_observation.evidence_id]} open={openEvidence} />
+        </Panel>}
         {result.event_conditioned_forecast && <Panel title="Event-conditioned outlook"
           detail="Historical RBI analogues inform this probabilistic comparison. Recorded holdings stay fixed.">
           <div className="metric-grid">

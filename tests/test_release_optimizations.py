@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from markinit import voice
@@ -152,3 +153,55 @@ def test_recorded_opening_and_voice_are_independent_of_inference(monkeypatch, tm
         assert example["forecast"]["probability"] is not None
         assert example["portfolio"]["positions"] and example["portfolio"]["stress"]
         assert store.latest_market("DEMOA") is None
+
+
+def test_yahoo_reports_incomplete_latest_session_without_using_it():
+    now = datetime(2026, 12, 9, 17, 45, tzinfo=yahoo_snapshots.IST)
+
+    class MissingClose(DailyFrame):
+        def iterrows(self):
+            for day, row in super().iterrows():
+                if day == self.last:
+                    row["Adj Close"] = float("nan")
+                yield day, row
+            yield self.last + timedelta(days=1), {"Adj Close": 9999.0}
+
+    series = yahoo_snapshots.convert(
+        "TCS", MissingClose(now),
+        {"currency": "INR", "exchangeTimezoneName": "Asia/Kolkata", "symbol": "TCS.NS"}, now,
+    )
+    assert series.bars[-1].date == now.date() - timedelta(days=1)
+    assert series.incomplete_sessions == [now.date()]
+    assert all(bar.close < 9999 for bar in series.bars)
+
+
+@pytest.mark.parametrize(("status", "mime", "content", "failure"), [
+    (200, "audio/mpeg; charset=binary", b"mock MP3", None),
+    (401, "application/json", b"{}", httpx.HTTPStatusError),
+    (200, "application/json", b"{}", ValueError),
+    (200, "audio/mpeg", b"", ValueError),
+    (200, "audio/mpeg", b"0" * 40, ValueError),
+])
+def test_speech_validates_deepgram_http_status_and_stream(monkeypatch, status, mime, content, failure):
+    import asyncio
+
+    factory = httpx.AsyncClient
+
+    def deepgram(request):
+        assert request.url.host == "api.deepgram.com"
+        assert request.url.path == "/v2/speak"
+        assert request.url.params["model"] == "flux-deepak-en"
+        assert request.headers["Authorization"] == "Token example-credential"
+        assert json.loads(request.content) == {"text": "Fixture explanation."}
+        return httpx.Response(status, headers={"content-type": mime}, content=content)
+
+    monkeypatch.setattr(voice.httpx, "AsyncClient", lambda **kwargs: factory(
+        transport=httpx.MockTransport(deepgram), **kwargs,
+    ))
+    monkeypatch.setattr(voice, "MAX_BYTES", 32)
+    call = voice.synthesize("Fixture explanation.", "flux-deepak-en", "example-credential")
+    if failure:
+        with pytest.raises(failure):
+            asyncio.run(call)
+    else:
+        assert asyncio.run(call) == content

@@ -5,7 +5,7 @@ import pytest
 from markinit.claims import citation_entailment
 from markinit.connectors import _attest
 from markinit.contracts import Bar, Document, MarketSeries, utcnow
-from markinit.event_forecast import condition_on_policy
+from markinit.event_forecast import condition_on_policy, observe_policy_window
 from markinit.evidence import assess
 from markinit.quant import forecast, portfolio
 from markinit.universe import COMPANIES
@@ -91,3 +91,29 @@ def test_event_conditioning_uses_only_matured_comparable_windows_and_preserves_p
     for invalid in (decision.model_copy(update={"status": "quarantined"}), policy(last)):
         withheld, _ = condition_on_policy(COMPANY, baseline, stock, benchmark, invalid, historical, holdings)
         assert withheld is None
+
+
+def test_policy_observation_requires_independent_verification_and_nearby_aligned_closes():
+    day = date(2024, 12, 6)
+    decision = policy(day)
+    stock = MarketSeries(
+        symbol=COMPANY.symbol, source_url="https://synthetic.invalid/stock", retrieved_at=utcnow(),
+        price_type="adjusted_close",
+        bars=[Bar(date=day - timedelta(days=1), close=100), Bar(date=day, close=105)],
+    )
+    benchmark = MarketSeries(
+        symbol="^NSEI", source_url="https://synthetic.invalid/index", retrieved_at=utcnow(),
+        price_type="adjusted_close",
+        bars=[Bar(date=day - timedelta(days=1), close=100), Bar(date=day, close=103)],
+    )
+    result = observe_policy_window(stock, benchmark, decision)
+    assert result is not None and result.evidence_id == decision.id
+    assert result.next_close == day and result.relative_return_pp == pytest.approx(2)
+    assert observe_policy_window(stock, benchmark, decision.model_copy(update={"status": "unverified"})) is None
+    assert observe_policy_window(stock, benchmark.model_copy(update={"price_type": "close"}), decision) is None
+    assert observe_policy_window(stock, benchmark.model_copy(update={"bars": benchmark.bars[:1]}), decision) is None
+    assert observe_policy_window(stock, benchmark, policy(day - timedelta(days=2))) is None
+    distant = day + timedelta(days=7)
+    def large_gap(series):
+        return series.model_copy(update={"bars": [series.bars[0], Bar(date=distant, close=100)]})
+    assert observe_policy_window(large_gap(stock), large_gap(benchmark), decision) is None

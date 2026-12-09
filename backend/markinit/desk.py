@@ -37,7 +37,7 @@ from .contracts import (
     utcnow,
 )
 from .debate import deliberate
-from .event_forecast import condition_on_policy, repo_change
+from .event_forecast import condition_on_policy, observe_policy_window, repo_change
 from .evidence import assess, recover_publication
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
 from .inference_budget import InferenceBudget, live_inference_disabled
@@ -611,7 +611,8 @@ class Desk:
                         reasons.append("Required preceding holdings prices are missing. The ledger was not advanced.")
                 else:
                     reasons.append("The paper ledger already has this or a later session. Historical holdings are not overwritten.")
-            conditioned = None
+            conditioned = observation = None
+            observation_inputs = {}
             rbi_proof = [item for item in all_current if item.id in supporting_ids and repo_change(item)]
             decisions = {repo_change(item) for item in rbi_proof}
             if len(decisions) == 1:
@@ -628,12 +629,23 @@ class Desk:
                     baseline.company, statistical, baseline.market, benchmark, rbi_proof[0], all_current, paper,
                 )
                 reasons.append(method_note)
+                observed_stock = baseline.market
+                observed_benchmark = benchmark
+                if market_revision:
+                    observed_stock = market_revision[0].get(baseline.company.symbol)
+                    observed_benchmark = market_revision[0].get(statistical.benchmark)
+                observation = observe_policy_window(observed_stock, observed_benchmark, rbi_proof[0])
+                if observation and observed_stock and observed_benchmark:
+                    observation_inputs = {series.symbol: series for series in (observed_stock, observed_benchmark)}
+                elif statistical.as_of < next(iter(decisions))[0]:
+                    reasons.append("A completed common close on or after the policy date is still pending.")
             self.commit_shock(
                 run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
                 statistical, paper, scenario_impact, reasons, changed,
                 [item for item in all_current if item.id in supporting_ids],
                 market_revision=market_revision, allocation_recomputed=allocation_recomputed, conditioned=conditioned,
                 historical_support=[item for item in all_current if conditioned and item.id in conditioned.evidence_ids],
+                observation=observation, observation_inputs=observation_inputs,
             )
         await emit(RunEvent(
             stage="shock", actor="desk", state="complete", message="Comparison and evidence trail recorded.",
@@ -643,6 +655,7 @@ class Desk:
         self, run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
         statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
         *, market_revision=None, allocation_recomputed=False, conditioned=None, historical_support=(),
+        observation=None, observation_inputs=None,
     ):
         graph_inputs = [*canonical, *supporting_evidence, *historical_support] if status == "verified" else baseline.evidence
         source_evidence = list({item.id: item for item in graph_inputs}.values())
@@ -650,7 +663,7 @@ class Desk:
             id=run_id, baseline_run_id=baseline.run_id, title=shock.title, status=status,
             affected_companies=[company.symbol for company in affected], affected_sectors=sectors,
             evidence=evidence, source_evidence=source_evidence, previous_forecast=baseline.forecast, revised_forecast=statistical,
-            event_conditioned_forecast=conditioned,
+            event_conditioned_forecast=conditioned, policy_market_observation=observation,
             previous_thesis=baseline.debate.thesis, revised_thesis=debate.thesis,
             deliberation_rerun=deliberation_rerun,
             previous_portfolio=baseline.portfolio, revised_portfolio=paper,
@@ -662,6 +675,8 @@ class Desk:
             {baseline.company.symbol: baseline.market} if baseline.market else {},
             {baseline.company.symbol: statistical},
         )
+        if observation_inputs:
+            markets = {**markets, **observation_inputs}
         graph = research_graph(
             run_id, list(unique.values()), debate, forecasts, markets, paper, baseline.company.symbol,
             link_allocation=market_revision is None or allocation_recomputed,
@@ -681,6 +696,14 @@ class Desk:
             graph.edges.append(GraphEdge(
                 source=conditioned.baseline_id, target=conditioned.id, relation="statistical baseline",
             ))
+        if observation:
+            observation_id = f"policy-observed:{run_id}"
+            graph.nodes.append(GraphNode(id=observation_id, kind="claim", label="Observed policy-date market window"))
+            graph.edges.append(GraphEdge(source=observation.evidence_id, target=observation_id, relation="policy evidence"))
+            graph.edges.extend(
+                GraphEdge(source=market_node_id(series), target=observation_id, relation="observed closing inputs")
+                for series in observation_inputs.values()
+            )
         self.store.complete(
             run_id, payload, graph, forecast=statistical if market_revision is not None else None,
             evidence_used=self.used_evidence(debate, graph_inputs) | proof,

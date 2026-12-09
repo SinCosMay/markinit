@@ -1,5 +1,6 @@
 """Use a fresh schema on an explicitly configured test-only PostgreSQL instance."""
 
+import json
 import os
 from uuid import uuid4
 
@@ -96,3 +97,22 @@ def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evid
         response = client.post("/api/research", json={"symbol": "TCS"}).json()
         assert response["replayed"] is False and response["run_id"] != identifier
         assert len(captures) == 2
+
+
+def test_public_recording_prefers_price_backed_frontier_run(postgres_store):
+    store = postgres_store
+    priced = store.create("research", "INFY")
+    unpriced = store.create("research", "TCS")
+    prices_only = store.create("research", "RELIANCE")
+    with store.connect() as conn:
+        for identifier, probability, market in (
+            (priced, 0.45, {"symbol": "INFY"}),
+            (unpriced, None, None),
+            (prices_only, None, {"symbol": "RELIANCE"}),
+        ):
+            payload = {"forecast": {"probability": probability}, "market": market,
+                       "debate": {"thesis": {"mode": "frontier"}}}
+            conn.execute("UPDATE runs SET state='complete', result=? WHERE id=?", (json.dumps(payload), identifier))
+    assert store.latest(frontier=True, prefer_priced=True)["id"] == priced
+    assert store.latest("TCS", frontier=True, prefer_priced=True)["id"] == unpriced
+    assert store.latest(frontier=True, prefer_priced=True, allow_priced=False)["id"] == unpriced

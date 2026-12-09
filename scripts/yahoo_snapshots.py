@@ -31,13 +31,17 @@ def convert(symbol, frame, metadata, now) -> MarketSeries:
     ):
         raise ValueError(f"{ticker}: unexpected source instrument, currency, or exchange time zone")
     by_date = {}
+    missing_close = set()
     cutoff = completed_on(now)
     for instant, row in frame.iterrows():
         if instant.tzinfo is None:
             raise ValueError(f"{ticker}: missing exchange time zone in daily observations")
         day = instant.astimezone(IST).date()
         value = float(row["Adj Close"])
-        if day > cutoff or not isfinite(value) or value <= 0:
+        if day > cutoff:
+            continue
+        if not isfinite(value) or value <= 0:
+            missing_close.add(day)
             continue
         volume = float(row.get("Volume", float("nan")))
         bar = Bar(date=day, close=value, volume=int(volume) if isfinite(volume) and volume >= 0 else None)
@@ -52,6 +56,7 @@ def convert(symbol, frame, metadata, now) -> MarketSeries:
     return MarketSeries(
         symbol=symbol, source_url=f"https://finance.yahoo.com/quote/{quote(ticker, safe='')}/history/",
         retrieved_at=now, price_type="adjusted_close", bars=[by_date[day] for day in days],
+        incomplete_sessions=sorted(day for day in missing_close if day > days[-1])[-7:],
     )
 
 
@@ -68,7 +73,7 @@ def generate(directory: Path, fetch) -> dict:
             raise ValueError(f"{symbol}: refusing to replace a newer snapshot")
     contents = {symbol: item.model_dump_json() for symbol, item in series.items()}
     result = {"session": session.isoformat(), "symbols": len(series), "version": bundle_version(series)}
-    if all(previous[symbol] and previous[symbol].bars == item.bars for symbol, item in series.items()):
+    if all(previous.values()) and bundle_version(previous) == result["version"]:
         return result | {"changed": False}
     # No output changes until every ticker, common session and payload pass.
     with tempfile.TemporaryDirectory(dir=directory) as staging:
@@ -87,7 +92,12 @@ def fetch_yahoo(symbol):
 
     yfinance.config.debug.hide_exceptions = False
     ticker = yfinance.Ticker(BENCHMARK if symbol == BENCHMARK else f"{symbol}.NS")
-    frame = ticker.history(period="5y", interval="1d", auto_adjust=False, actions=True, timeout=15)
+    through = completed_on(utcnow())
+    start = through - timedelta(days=1_827)
+    # Yahoo range results can lag the explicit historical endpoint. Use the
+    # exchange date and yfinance's exclusive end to include the completed bar.
+    frame = ticker.history(start=start.isoformat(), end=(through + timedelta(days=1)).isoformat(),
+                           interval="1d", auto_adjust=False, actions=True, timeout=15)
     return frame, ticker.history_metadata
 
 

@@ -191,6 +191,9 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
             Retrieved {timestamp(market.retrieved_at)} · Latest completed observation {date(latest.date)}
             {Math.floor((Date.now() - Date.parse(latest.date)) / 86400000) > 4 ? ' · Stale snapshot' : ' · Recent snapshot'}
           </p>
+          {!!market.incomplete_sessions?.length && <p className="muted">
+            The source returned a row without a usable close for {market.incomplete_sessions.map(date).join(', ')}.
+          </p>}
           {!recorded && <p className="muted">Latest published snapshot. Recorded forecasts keep their original inputs.</p>}
         </>
       ) : (
