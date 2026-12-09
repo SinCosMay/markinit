@@ -158,6 +158,7 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
   const [showSynthetic, setShowSynthetic] = useState(false)
   const latestApproved = useResource<MarketSeries | null>(!recorded && symbol ? 'market/latest/' + encodeURIComponent(symbol) : null)
   const market = recorded ?? latestApproved.data ?? null
+  const sourceLabel = market?.source_url.startsWith('https://finance.yahoo.com/') ? 'Yahoo Finance' : 'Market source'
   const synthetic = useResource<{ input: 'synthetic'; forecast: Forecast; portfolio: Portfolio }>(
     showSynthetic && !market && (!symbol || latestApproved.data === null) ? 'synthetic-demo' : null,
   )
@@ -185,7 +186,7 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
           <PriceCanvas key={range + latest.date + market.symbol} bars={visible} />
           <div className="chart-footer">
             <span>{market.price_type === 'adjusted_close' ? 'Adjusted close' : 'Close'} · {number(visible.length)} sessions · Through {date(latest.date)}</span>
-            <SourceLink url={market.source_url} label="Market source" />
+            <SourceLink url={market.source_url} label={sourceLabel} />
           </div>
           <p className="market-retrieved muted">
             Retrieved {timestamp(market.retrieved_at)} · Latest completed observation {date(latest.date)}
@@ -199,9 +200,9 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
       ) : (
         <div className="no-market">
           <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'The provider returned no closing prices for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
-          {market && <SourceLink url={market.source_url} label="Market source" />}
+          {market && <SourceLink url={market.source_url} label={sourceLabel} />}
           {!market && !pending && <div className="muted">
-            The planned Yahoo Finance snapshot requires permission for public use. <SourceLink url="https://finance.yahoo.com/" label="Yahoo Finance" />
+            No authorized closing-price snapshot is available for this view.
           </div>}
           {!market && !pending && (!symbol || latestApproved.data === null) && <button className="button secondary" type="button" aria-expanded={showSynthetic}
             onClick={() => setShowSynthetic(value => !value)}> {showSynthetic ? 'Hide synthetic example' : 'View synthetic example'}</button>}

@@ -259,3 +259,32 @@ def test_matching_ordinary_disclosure_uses_only_attested_attachment(monkeypatch)
     enriched = asyncio.run(connectors.fetch_matching_filing(documents, url))
     assert [str(request.url) for request in requests] == [url]
     assert str(enriched[0].source_url) == url + "#page=1"
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    (lambda: pdf("Cover", "Ordinary release", PASSAGE, "Later numbers"), (3, PASSAGE)),
+    (lambda: pdf("", "Only general disclosures", ""), (2, "Only general disclosures")),
+    (lambda: pdf("", ""), None),
+    (lambda: pdf("Private finance", encrypted=True), None),
+    (lambda: b"Not an attachment", None),
+])
+def test_bounded_pdf_worker_chooses_the_actual_page_and_enforces_limits(monkeypatch, payload, expected):
+    import json
+    import resource
+    from types import SimpleNamespace
+
+    limits = {}
+    output = BytesIO()
+    document = payload()
+    monkeypatch.setattr(resource, "setrlimit", lambda key, values: limits.update({key: values}))
+    monkeypatch.setattr(filings.sys, "stdin", SimpleNamespace(buffer=BytesIO(document)))
+    monkeypatch.setattr(filings.sys, "stdout", SimpleNamespace(buffer=output))
+    filings._worker()
+    assert limits == {
+        resource.RLIMIT_AS: (256 * 1024 * 1024,) * 2, resource.RLIMIT_CPU: (2, 2),
+        resource.RLIMIT_CORE: (0, 0), resource.RLIMIT_FSIZE: (0, 0),
+    }
+    if expected is None:
+        assert output.getvalue() == b""
+    else:
+        assert tuple(json.loads(output.getvalue())) == expected

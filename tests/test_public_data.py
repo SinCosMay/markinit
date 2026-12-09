@@ -234,3 +234,24 @@ def test_api_rejects_bad_body_lengths_and_keeps_errors_private(tmp_path):
         result = app.post("/api/research", json={"symbol": {"sensitive-fixture": "never echo"}})
         assert "sensitive-fixture" not in result.text
         assert app.get("/api/nonexistent").status_code == 404
+
+
+def test_serverless_initializes_without_lifespan_and_routes_static_separately(monkeypatch, tmp_path):
+    monkeypatch.setenv("MARKINIT_SERVERLESS", "1")
+    monkeypatch.setenv("MARKINIT_DISABLE_LIVE_INFERENCE", "1")
+    static = tmp_path / "dist"
+    static.mkdir()
+    (static / "assets").mkdir()
+    (static / "index.html").write_text("<title>Desk fixture</title>")
+    (static / "readme.txt").write_text("Public static file")
+    (static / "assets" / "studio.css").write_text("body{margin:0}")
+    (tmp_path / "sensitive.txt").write_text("Hidden outside static root.")
+    app = create_app(str(tmp_path / "serverless.sqlite"), static)
+    client = TestClient(app)
+    assert client.get("/api/health").raise_for_status().json()["frontier_configured"] is False
+    assert client.get("/page/portfolio").text == "<title>Desk fixture</title>"
+    assert client.get("/readme.txt").text == "Public static file"
+    assert client.get("/assets/studio.css").text == "body{margin:0}"
+    assert client.get("/api/unknown").status_code == 404
+    result = client.get("/%2e%2e/sensitive.txt")
+    assert "Hidden outside static root." not in result.text
