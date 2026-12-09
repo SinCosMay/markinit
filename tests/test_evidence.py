@@ -504,3 +504,33 @@ def test_text_only_event_date_requires_unique_recent_authoritative_match():
     assert evidence.recover_publication(candidate, [source.model_copy(update={"status": "unverified"})]).published_at is None
     wrong = candidate.model_copy(update={"text": candidate.text.replace("0.25", "0.50")})
     assert evidence.recover_publication(wrong, [source]).published_at is None
+
+
+def test_rbi_policy_connector_admits_only_real_index_links_and_dated_closed_sentences(monkeypatch):
+    decision = "The MPC decided to cut the policy repo rate by 50 basis points to 5.5%, with immediate effect."
+    observed = []
+
+    async def stub(client, url, **kwargs):
+        observed.append(url)
+        if url == connectors._RBI_POLICY:
+            index = "".join(
+                "Resolution of the Monetary Policy Committee (MPC) December meeting<br><dir><li>"
+                f'<a href="https://www.rbi.org.in/scripts/BS_PressReleaseDisplay.aspx?prid={entry}">Read</a>'
+                for entry in (62051, 62051, 62052, 62053, 62054)
+            )
+            return url, index.encode()
+        if url.endswith("62052"):
+            raise connectors.ConnectorUnavailable("test upstream timeout")
+        if url.endswith("62053"):
+            return url, f"2. {decision}".encode()
+        if url.endswith("62054"):
+            return url, b"Date: Dec 04, 2026\n2. The members discussed a possible policy change."
+        return url, f"Date: Dec 04, 2026\n2. {decision}".encode()
+
+    monkeypatch.setattr(connectors, "_get", stub)
+    selected = asyncio.run(connectors.fetch_rbi_policy_decisions(None, limit=4))
+    assert len(observed) == 5
+    item, = selected
+    assert item.text == decision
+    assert connectors.connector_name(item) == "rbi-policy"
+    assert item.published_at == datetime(2026, 12, 3, 18, 30, tzinfo=UTC)

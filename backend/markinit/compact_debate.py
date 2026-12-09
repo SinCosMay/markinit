@@ -426,12 +426,15 @@ class _CompactPanel:
                 ))
                 for config in profiles
             }
-            openings = dict(zip(
-                _ROLES, await asyncio.gather(*(self.opening(clients, role) for role in _ROLES)), strict=True,
-            ))
+            if adaptive:
+                responses = await asyncio.gather(*(self.opening(clients, role) for role in _ROLES))
+            else:
+                # Keep the openings isolated. A public panel settles each
+                # conservative byte reservation before admitting the next.
+                responses = [await self.opening(clients, role) for role in _ROLES]
+            openings = dict(zip(_ROLES, responses, strict=True))
             peers = (*_ROLES[1:], _ROLES[0])
-            # Each prompt still receives only its own and its peer's opening.
-            # Settle bounded reservations in order before starting the next reply.
+            # Each rebuttal receives only its own and its assigned peer's opening.
             finalists = [
                 await self.rebut(clients, role, openings[role], openings[peer])
                 for role, peer in zip(_ROLES, peers, strict=True)

@@ -116,3 +116,52 @@ def test_public_recording_prefers_price_backed_frontier_run(postgres_store):
     assert store.latest(frontier=True, prefer_priced=True)["id"] == priced
     assert store.latest("TCS", frontier=True, prefer_priced=True)["id"] == unpriced
     assert store.latest(frontier=True, prefer_priced=True, allow_priced=False)["id"] == unpriced
+
+
+def test_postgres_rate_limit_is_shared_across_admissions(postgres_store):
+    request = Request({"type": "http", "headers": [(b"x-vercel-forwarded-for", b"192.0.2.53")]})
+    for _ in range(12):
+        with run_slot(request, "TCS", uuid4().hex) as duplicate:
+            assert duplicate is None
+    with pytest.raises(HTTPException) as failure, run_slot(request, "HDFCBANK", uuid4().hex):
+        pytest.fail("A thirteenth admission must fail across successive transactions")
+    assert failure.value.status_code == 429 and failure.value.headers["Retry-After"] == "60"
+    with run_slot(Request({"type": "http", "headers": []}), "INFY", uuid4().hex) as admitted:
+        assert admitted is None
+
+
+@pytest.mark.parametrize("already_completed", [True, False])
+def test_cloud_invocation_budget_clears_revisions_and_finishes_once(monkeypatch, postgres_store, already_completed):
+    import asyncio
+
+    from markinit import cloud_runs
+
+    target = postgres_store.create("research", "TCS")
+    revision = postgres_store.create("research", "INFY")
+    engine = Desk(postgres_store)
+    original_timeout = asyncio.timeout
+    monkeypatch.setattr(cloud_runs.asyncio, "timeout", lambda value: original_timeout(0 if value == 230 else value))
+
+    async def followup():
+        try:
+            await asyncio.sleep(1)
+        finally:
+            postgres_store.state(revision, "failed", "Interrupted revision")
+
+    async def primary(run_id, work):
+        assert run_id == target
+        if already_completed:
+            postgres_store.state(run_id, "complete")
+        job = asyncio.create_task(followup())
+        cloud_runs.track_revision(job)
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(engine, "_execute", primary)
+    asyncio.run(cloud_runs.execute(engine, target, None))
+    result = postgres_store.get(target)
+    if already_completed:
+        assert result["state"] == "complete"
+    else:
+        assert result["state"] == "failed" and result["error"] == "Cloud invocation budget expired."
+    with postgres_store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM run_lease").fetchone()[0] == 0

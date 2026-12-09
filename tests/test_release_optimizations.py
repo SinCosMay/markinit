@@ -230,3 +230,68 @@ def test_voice_provider_failure_releases_generation_lease_and_charges_budget(mon
             conn.executemany("INSERT INTO voice_requests VALUES (?)", [(day,)] * 11)
         assert client.post(endpoint, json={}).status_code == 429
         assert client.post("/api/voice/research/" + ("0" * 32) + "/en", json={}).status_code == 404
+
+
+def test_public_compact_openings_settle_byte_reservations_without_sharing_messages(tmp_path):
+    import asyncio
+
+    from markinit.compact_debate import deliberate_compact
+    from markinit.connectors import _attest
+    from markinit.contracts import utcnow
+    from markinit.evidence import assess
+    from markinit.provider import ProviderConfig, StructuredProvider
+    from markinit.quant import forecast
+    from markinit.universe import COMPANIES
+
+    store = Store(str(tmp_path / "compact.sqlite"))
+    budget = InferenceBudget(store.path, InferenceLimits(max_total_tokens_per_run=6_500))
+    official = _attest(
+        "rbi", source_url="https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=10126",
+        title="Synthetic fixture policy release", text="RBI lowered the repo rate by 25 basis points.",
+        kind="regulator", published_at=utcnow(),
+    )
+    evidence = assess([official], []).evidence
+    captured = []
+    inflight = 0
+
+    async def outbound(request):
+        nonlocal inflight
+        inflight += 1
+        content = json.loads(request.content)
+        name = content["response_format"]["json_schema"]["name"]
+        data = json.loads(content["messages"][1]["content"])
+        ids = list(data["facts"])
+        if name == "CompactOpening":
+            assert inflight == 1
+            assert "peer" not in data and "own" not in data
+            captured.append(name)
+            answer = {"view": "neutral", "text": "Could financing pressure affect this sector?", "facts": ids}
+        elif name == "CompactChallenge":
+            captured.append(name)
+            answer = {"text": "Do the figures address issuer cash flow or merely report the policy decision?",
+                      "facts": ids, "change": None}
+        else:
+            captured.append(name)
+            answer = {"view": "neutral", "english": "Company impacts are uncertain.",
+                      "hindi": "असर अभी अनिश्चित है।", "facts": ids}
+        await asyncio.sleep(0)
+        inflight -= 1
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+        })
+
+    def provider(config, **kwargs):
+        return StructuredProvider(config, transport=httpx.MockTransport(outbound), **kwargs)
+
+    async def emit(event):
+        pass
+
+    result = asyncio.run(deliberate_compact(
+        COMPANIES["TCS"], evidence, forecast("TCS", None, None), emit,
+        configurations={"default": ProviderConfig("fixture-key", "fixture-model", cache_size=0)},
+        provider_factory=provider, hold_panel=True, budget=budget,
+    ))
+    assert captured == ["CompactOpening"] * 3 + ["CompactChallenge"] * 3 + ["CompactJudgment"]
+    assert result.thesis.mode == "frontier"
+    assert result.metrics.input_tokens == 1_400
