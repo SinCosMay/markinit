@@ -202,3 +202,105 @@ def test_rejected_requests_retain_security_headers(monkeypatch, tmp_path):
             assert response.headers["x-frame-options"] == "DENY"
             assert response.headers["cache-control"] == "no-store"
             assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_verified_new_shock_refreshes_forecast_and_marks_paper_risk(monkeypatch, tmp_path):
+    new_event = "TCS confirmed that its tested service had begun in the northern region."
+    event_url = "https://nsearchives.nseindia.com/corporate/TCS_NewFixture.pdf"
+    phase = [False]
+
+    async def documents(company):
+        docs, warnings = await fake_documents(company)
+        if phase[0] and company.symbol == "TCS":
+            docs.append(connectors._attest(
+                "nse", source_url=event_url, title="Synthetic TCS disclosure",
+                text=new_event, kind="filing", publisher="NSE", symbols=["TCS"],
+                published_at=PUBLISHED + timedelta(days=1), retrieved_at=RETRIEVED,
+            ))
+        return docs, warnings
+
+    async def market(symbol):
+        history = series(symbol)
+        if phase[0]:
+            previous = history.bars[-1]
+            # Synthetic later closes, supplied by the independent market connector.
+            multiplier = 1.001 if symbol == BENCHMARK else 0.15
+            history.bars.append(Bar(date=previous.date + timedelta(days=1), close=previous.close * multiplier))
+        return history
+
+    with prepare(monkeypatch, tmp_path, docs=documents, markets=market) as client:
+        run_id = client.post("/api/research", json={"symbol": "TCS"}).json()["run_id"]
+        baseline = await_run(client, "research", run_id)
+        assert baseline["portfolio"]["positions"]
+        phase[0] = True
+        result = shock(client, run_id, title="TCS disclosure", text=new_event,
+                       source_url=event_url, published_at=(PUBLISHED + timedelta(days=1)).isoformat())
+        assert result["status"] == "verified", result
+        assert result["revised_forecast"]["id"] != baseline["forecast"]["id"]
+        assert result["revised_forecast"]["as_of"] > baseline["forecast"]["as_of"]
+        assert result["revised_portfolio"]["drawdown_triggered"]
+        assert result["revised_portfolio"]["cash_weight"] == 1
+        assert client.get(f"/api/research/{run_id}").json()["result"] == baseline
+        graph = client.get(f"/api/graph/{result['id']}").json()
+        market_nodes = [node for node in graph["nodes"] if node["id"].startswith("market:")]
+        assert market_nodes
+        revised_inputs = {
+            edge["source"] for edge in graph["edges"]
+            if edge["target"] == result["revised_forecast"]["id"] and edge["relation"] == "market input"
+        }
+        assert len(revised_inputs) == 2
+        for node in revised_inputs:
+            response = client.get(f"/api/graph/{result['id']}/market/{node}")
+            assert response.status_code == 200
+            assert response.json()["bars"][-1]["date"] == result["revised_forecast"]["as_of"]
+
+
+def test_text_only_verified_event_updates_focus_without_unrelated_market_data(monkeypatch, tmp_path):
+    event_text = "RBI raised the repo rate by 25 basis points."
+    event_url = "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=98765"
+    retrieved = datetime.now(UTC)
+    event_date = retrieved - timedelta(days=1)
+    phase = [False]
+
+    async def docs(company):
+        if not phase[0]:
+            return [], []
+        return [connectors._attest(
+            "rbi", source_url=event_url, title="Synthetic rate decision", text=event_text,
+            kind="regulator", publisher="Reserve Bank of India",
+            published_at=event_date, retrieved_at=retrieved,
+        )], []
+
+    async def market(symbol):
+        history = series(symbol)
+        if phase[0] and symbol == "INFY":
+            raise LookupError("Synthetic unavailable unrelated ticker")
+        if phase[0]:
+            previous = history.bars[-1]
+            history.bars.append(Bar(
+                date=previous.date + timedelta(days=1),
+                close=previous.close * (1.001 if symbol == BENCHMARK else 0.98),
+            ))
+        return history
+
+    with prepare(monkeypatch, tmp_path, docs=docs, markets=market) as client:
+        run_id = client.post("/api/research", json={"symbol": "TCS"}).json()["run_id"]
+        baseline = await_run(client, "research", run_id)
+        phase[0] = True
+        result = shock(
+            client, run_id, title="Rate decision",
+            text="The Reserve Bank of India hiked the policy repo rate by 0.25 percentage points.",
+        )
+        assert result["status"] == "verified", result["reasons"]
+        assert result["deliberation_rerun"]
+        assert result["revised_forecast"]["as_of"] > baseline["forecast"]["as_of"]
+        assert result["revised_portfolio"] == baseline["portfolio"]
+        assert any("incomplete common-session" in reason for reason in result["reasons"])
+        assert result["evidence"][0]["published_at"].startswith(event_date.date().isoformat())
+        graph = client.get(f"/api/graph/{result['id']}").json()
+        assert not any(
+            edge["source"] == result["revised_forecast"]["id"]
+            and edge["target"] == baseline["portfolio"]["id"]
+            and edge["relation"] == "allocation input"
+            for edge in graph["edges"]
+        )

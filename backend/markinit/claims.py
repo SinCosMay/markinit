@@ -68,6 +68,14 @@ _POLICY = re.compile(
     rf"marginal standing facility rate|cash reserve ratio)(?: unchanged)? (?:at|to) {_NUMBER}\s*(?:%|percent|per cent)"
     rf"(?: on (?P<day>{_DAY}))?",
 )
+# Distinguish a change in the rate from its resulting absolute level.
+_POLICY_DELTA = re.compile(
+    rf"(?P<bank>rbi|(?:the )?reserve bank of india|(?:the )?rbi monetary policy committee) "
+    r"(?P<action>raised|increased|hiked|cut|reduced|lowered) "
+    r"(?:the )?(?P<rate>policy repo rate|repo rate|reverse repo rate|standing deposit facility rate|"
+    rf"marginal standing facility rate|cash reserve ratio) by {_NUMBER}\s*"
+    rf"(?P<unit>basis points?|bps|percentage points?)(?: on (?P<day>{_DAY}))?",
+)
 _DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
 _SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=;)\s+")
 _SCALE_VALUES = {"lakh": 100_000, "crore": 10_000_000, "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
@@ -144,6 +152,31 @@ def _decimal(value: str) -> Decimal | None:
     return Decimal(number) if len(number) <= 20 else None
 
 
+def _parse_policy(text: str) -> tuple[tuple[str, ...], Decimal] | None:
+    if movement := _POLICY_DELTA.fullmatch(text):
+        p = movement.groupdict()
+        amount = _decimal(p["number"])
+        day = _date(p["day"]) if p["day"] else ""
+        if amount is None or amount < 0 or day is None:
+            return None
+        if p["unit"].startswith("basis") or p["unit"] == "bps":
+            amount /= 100
+        if p["action"] in {"cut", "reduced", "lowered"}:
+            amount = -amount
+        return (("policy-rate-change-pp", "rbi", p["rate"].removeprefix("policy "), day), amount)
+    if policy := _POLICY.fullmatch(text):
+        p = policy.groupdict()
+        amount, day = _decimal(p["number"]), _date(p["day"]) if p["day"] else ""
+        if amount is None or amount < 0 or day is None:
+            return None
+        verb = p["action"]
+        action = "retained" if verb in {"kept", "held", "retained", "maintained", "left"} else (
+            "raised" if verb in {"raised", "increased"} else "cut"
+        )
+        return (("policy-rate", "rbi", p["rate"].removeprefix("policy "), action, day), amount)
+    return None
+
+
 def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
     lower = text.casefold()
     for pattern in _METRICS:
@@ -173,16 +206,8 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
                 amount = -amount
             return (("change", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period,
                      comparison, unit), amount)
-    if policy := _POLICY.fullmatch(lower):
-        p = policy.groupdict()
-        amount, day = _decimal(p["number"]), _date(p["day"]) if p["day"] else ""
-        if amount is None or amount < 0 or day is None:
-            return None
-        verb = p["action"]
-        action = "retained" if verb in {"kept", "held", "retained", "maintained", "left"} else (
-            "raised" if verb in {"raised", "increased"} else "cut"
-        )
-        return (("policy-rate", "rbi", p["rate"].removeprefix("policy "), action, day), amount)
+    if policy := _parse_policy(lower):
+        return policy
     if found := _DISCLOSURE.fullmatch(text):
         obj = _object(found["object"])
         if obj in {"action(s) taken or orders passed", "actions taken or orders passed", "actions or orders"}:

@@ -244,7 +244,10 @@ class Desk:
             self.schedule(revision, lambda rid=revision, ticker=symbol: self.research(rid, ticker, False))
         return len(targets)
 
-    async def debate(self, company, evidence, statistical, emit, *, fresh=False, run_id=None, allow_macro_only=False):
+    async def debate(
+        self, company, evidence, statistical, emit, *, fresh=False, run_id=None,
+        allow_macro_only=False, priority_evidence_ids: frozenset[str] = frozenset(),
+    ):
         configs = ({} if live_inference_disabled() or self.settings is None else
                    await self.settings.debate_configs())
         if configs and any(configs.values()) and os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1":
@@ -267,9 +270,12 @@ class Desk:
                 configs = {role: replace(config, cache_size=0) if config else None for role, config in configs.items()}
             return await deliberate_compact(
                 company, evidence, statistical, emit, configurations=configs, budget=budget,
-                require_company_evidence=not allow_macro_only,
+                require_company_evidence=not allow_macro_only, priority_evidence_ids=priority_evidence_ids,
             )
-        return await deliberate(company, evidence, statistical, emit, configurations=configs, fresh=fresh, budget=budget)
+        return await deliberate(
+            company, evidence, statistical, emit, configurations=configs, fresh=fresh,
+            budget=budget, priority_evidence_ids=priority_evidence_ids,
+        )
 
     def provenance(self, run_id: str, evidence: list[Evidence]) -> RunProvenance:
         rows = [item.model_dump(mode="json") for item in sorted(evidence, key=lambda item: item.id)]
@@ -371,6 +377,54 @@ class Desk:
         ]
         return matched or [focus]
 
+    async def _refresh_shock_market(
+        self, baseline: CompanyResearch,
+    ) -> tuple[dict[str, MarketSeries], dict[str, Forecast]] | None:
+        """Use comparable, independently retrieved, newer closing prices only."""
+        benchmark = benchmark_symbol()
+        if benchmark != baseline.forecast.benchmark:
+            return None
+        tickers = [*COMPANIES, benchmark]
+        retrieved = await asyncio.gather(
+            *(self.market(ticker, True) for ticker in tickers), return_exceptions=True,
+        )
+        markets = {
+            ticker: series for ticker, series in zip(tickers, retrieved, strict=True)
+            if isinstance(series, MarketSeries)
+        }
+        focus = baseline.company.symbol
+        if focus not in markets or benchmark not in markets:
+            return None
+        if baseline.market and baseline.market.price_type != markets[focus].price_type:
+            return None
+        forecasts = {
+            ticker: forecast(
+                ticker, markets[ticker], markets[benchmark], horizon=baseline.forecast.horizon_sessions,
+            )
+            for ticker in COMPANIES if ticker in markets
+        }
+        current = forecasts[focus]
+        if current.as_of <= baseline.forecast.as_of or current.probability is None:
+            return None
+        # One unrelated ticker must not prevent a valid focus forecast.
+        # Retain only comparable, usable forecasts from the same closing session.
+        forecasts = {
+            ticker: value for ticker, value in forecasts.items()
+            if value.as_of == current.as_of and value.probability is not None
+        }
+        return {ticker: markets[ticker] for ticker in (*forecasts, benchmark)}, forecasts
+
+    @staticmethod
+    def _allocation_ready(markets: dict[str, MarketSeries], forecasts: dict[str, Forecast],
+                          current: Forecast) -> bool:
+        """A full portfolio rebalance needs a complete common closing session."""
+        if set(forecasts) != set(COMPANIES) or current.benchmark not in markets:
+            return False
+        return all(
+            current.as_of == max(validated_prices(series)[0], default=None)
+            for series in markets.values()
+        )
+
     async def shock(self, run_id: str, baseline: CompanyResearch, shock: ShockRequest):
         emit = self.event_sink(run_id)
         affected = self.shock_companies(shock, baseline.company)
@@ -417,11 +471,12 @@ class Desk:
         # Use the same admitted material as the baseline unless the source refresh changed it.
         def trust_snapshot(items):
             return {item.id: (item.content_hash, item.credibility, tuple(item.corroborates))
-                    for item in items if item.status == "verified"}
+                    for item in items if item.status == "verified" and item.kind != "submission"}
 
         changed = not shock.hypothetical and trust_snapshot(baseline.evidence) != trust_snapshot(canonical)
         statistical = baseline.forecast
         paper = baseline.portfolio
+        market_revision = None
         scenario_impact = None
         reasons = []
         if shock.hypothetical:
@@ -445,15 +500,36 @@ class Desk:
             reasons.append("The submission did not satisfy the evidence policy. It is held outside the factual thesis.")
         if invalidated:
             reasons.append(f"Source validation changed {len(invalidated)} passage(s) across {revised_count} earlier run(s).")
-        reasons.append("The statistical forecast and recorded holdings use the baseline market snapshot.")
         await emit(RunEvent(
             stage="verification", actor="evidence", state="complete", message=f"Submission classified as {status}.",
         ))
+        priority_evidence_ids = frozenset(
+            key for item in evidence if status == "verified" for key in item.corroborates
+        )
+        new_support = priority_evidence_ids - {item.id for item in baseline.evidence}
+        if status == "verified" and (changed or new_support):
+            await emit(RunEvent(
+                stage="forecast", actor="quant", state="running",
+                message="Checking for independently observed newer market closes.",
+            ))
+            market_revision = await self._refresh_shock_market(baseline)
+        if market_revision is not None:
+            _, refreshed_forecasts = market_revision
+            statistical = refreshed_forecasts[baseline.company.symbol]
+            reasons.append(
+                "The forecast was recomputed from newer independently retrieved closing prices. "
+                "This is an observed-market update, not an estimate of the event's causal impact."
+            )
+        else:
+            reasons.append("No newer comparable market snapshot was established. "
+                           "The statistical forecast and recorded holdings retain the baseline inputs.")
+        changed = changed or market_revision is not None
         debate = baseline.debate
         if changed:
             debate = await self.debate(
                 baseline.company, canonical, statistical, emit, run_id=run_id,
                 allow_macro_only=status == "verified",
+                priority_evidence_ids=priority_evidence_ids,
             )
             if debate.thesis == baseline.debate.thesis:
                 reasons.append("The rerun retained the same thesis and reviewed evidence.")
@@ -472,10 +548,30 @@ class Desk:
             if (not shock.hypothetical
                 and (self.used_evidence(debate, canonical) | supporting_ids) - current_ids):
                 raise RuntimeError("Evidence changed during shock validation. Submit the shock again.")
+            allocation_recomputed = False
+            if market_revision is not None:
+                refreshed_market, refreshed_forecasts = market_revision
+                history = self.store.paper_history()
+                if not self._allocation_ready(refreshed_market, refreshed_forecasts, statistical):
+                    reasons.append("The focus forecast was updated, but incomplete common-session market data "
+                                   "prevents a safe portfolio rebalance. Recorded holdings are retained.")
+                elif not history or history[-1]["day"] < statistical.as_of.isoformat():
+                    paper = self.portfolio_with_marks(refreshed_market, refreshed_forecasts)
+                    updated_history = self.store.paper_history()
+                    allocation_recomputed = bool(
+                        updated_history and updated_history[-1]["day"] == statistical.as_of.isoformat()
+                    )
+                    if allocation_recomputed:
+                        reasons.append("Paper allocation uses the independently refreshed closing session and risk limits.")
+                    else:
+                        reasons.append("Required preceding holdings prices are missing. The ledger was not advanced.")
+                else:
+                    reasons.append("The paper ledger already has this or a later session. Historical holdings are not overwritten.")
             self.commit_shock(
                 run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
                 statistical, paper, scenario_impact, reasons, changed,
                 [item for item in all_current if item.id in supporting_ids],
+                market_revision=market_revision, allocation_recomputed=allocation_recomputed,
             )
         await emit(RunEvent(
             stage="shock", actor="desk", state="complete", message="Comparison and evidence trail recorded.",
@@ -484,6 +580,7 @@ class Desk:
     def commit_shock(
         self, run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
         statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
+        *, market_revision=None, allocation_recomputed=False,
     ):
         graph_inputs = baseline.evidence if shock.hypothetical else [*canonical, *supporting_evidence]
         source_evidence = list({item.id: item for item in graph_inputs}.values())
@@ -498,16 +595,21 @@ class Desk:
             provenance=self.provenance(run_id, [*source_evidence, *evidence]),
         )
         unique = {item.id: item for item in [*graph_inputs, *evidence]}
+        markets, forecasts = market_revision or (
+            {baseline.company.symbol: baseline.market} if baseline.market else {},
+            {baseline.company.symbol: statistical},
+        )
         graph = research_graph(
-            run_id, list(unique.values()), debate, {baseline.company.symbol: statistical},
-            {baseline.company.symbol: baseline.market} if baseline.market else {}, paper, baseline.company.symbol,
+            run_id, list(unique.values()), debate, forecasts, markets, paper, baseline.company.symbol,
+            link_allocation=market_revision is None or allocation_recomputed,
         )
         if baseline_graph := self.store.graph(baseline.run_id):
             graph = include_baseline(graph, baseline_graph, baseline.portfolio.id, paper.id)
         proof = {key for item in evidence if item.status == "verified" for key in item.corroborates}
         self.store.complete(
-            run_id, payload, graph, evidence_used=self.used_evidence(debate, graph_inputs) | proof,
-            market_inputs={market_node_id(baseline.market): baseline.market} if baseline.market else {},
+            run_id, payload, graph, forecast=statistical if market_revision is not None else None,
+            evidence_used=self.used_evidence(debate, graph_inputs) | proof,
+            market_inputs={market_node_id(series): series for series in markets.values()},
         )
 
     async def withdraw(self, evidence_id: str, reason: str) -> tuple[str, list[str]]:

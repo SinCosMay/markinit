@@ -1,7 +1,6 @@
 """Same-origin API for the research desk."""
 
 import os
-from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .desk import Desk
+from .rate_limit import RunLimiter
 from .research_api import router as research_router
 from .settings import ProviderSettings
 from .settings_api import router as settings_router
@@ -80,7 +80,7 @@ def create_app(db_path: str | None = None, static_path: Path | None = None) -> F
         store.fail_abandoned()
         app.state.settings = ProviderSettings()
         app.state.desk = Desk(store, app.state.settings)
-        app.state.write_times = defaultdict(deque)
+        app.state.run_limiter = RunLimiter(os.getenv("MARKINIT_TRUSTED_CF_PROXIES", ""))
         app.state.active_streams = 0
         try:
             yield

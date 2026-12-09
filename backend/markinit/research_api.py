@@ -38,18 +38,8 @@ def budget(request: Request):
     engine = desk(request)
     if len(engine.tasks) >= 16:
         raise HTTPException(503, "The research queue is full. Try again shortly.")
-    now = monotonic()
-    by_client = request.app.state.write_times
-    for key in list(by_client):
-        if now - by_client[key][-1] > 60:
-            del by_client[key]
-    client = request.client.host if request.client else "local"
-    hits = by_client[client]
-    while hits and now - hits[0] > 60:
-        hits.popleft()
-    if len(hits) >= 12:
-        raise HTTPException(429, "Run quota reached. Try again in a minute.")
-    hits.append(now)
+    request.app.state.run_limiter.admit(request)
+
 
 def row_for(engine: Desk, run_id: str, kind: str | None = None):
     row = engine.store.get(run_id)

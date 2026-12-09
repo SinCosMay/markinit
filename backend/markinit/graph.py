@@ -27,6 +27,8 @@ def research_graph(
     markets: dict[str, MarketSeries],
     portfolio: Portfolio,
     focus: str,
+    *,
+    link_allocation: bool = True,
 ) -> EvidenceGraph:
     nodes: dict[str, GraphNode] = {}
     edges: dict[tuple[str, str, str], GraphEdge] = {}
@@ -81,8 +83,9 @@ def research_graph(
     if focus in forecasts:
         edge(forecasts[focus].id, thesis_id, "statistical context")
     node(portfolio.id, "portfolio", "Paper portfolio allocation")
-    for forecast in forecasts.values():
-        edge(forecast.id, portfolio.id, "allocation input")
+    if link_allocation:
+        for forecast in forecasts.values():
+            edge(forecast.id, portfolio.id, "allocation input")
     return EvidenceGraph(nodes=list(nodes.values()), edges=list(edges.values()))
 
 

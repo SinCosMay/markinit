@@ -92,6 +92,12 @@ def _normalized(text: str) -> str:
     return " ".join(visible.split())
 
 
+def contains_instruction(text: str) -> bool:
+    """Heuristic screen, not a proof that content is safe for a model."""
+    plain = _normalized(text)
+    return bool(_INJECTION.search(plain.translate(_CONFUSABLES)) or _LOCALIZED_DIRECTIVE.search(plain))
+
+
 def _impersonates_official_host(host: str) -> bool:
     try:
         comparable = host.encode("ascii").decode("idna").casefold().translate(_CONFUSABLES)
@@ -162,7 +168,7 @@ def _create(document: Document) -> Evidence:
     # Inspect the entire untrusted input. Case and invisible format characters
     # are normalized for detection only; the citation keeps its exact text.
     plain = _normalized(document.title + "\n" + document.text)
-    if _INJECTION.search(plain.translate(_CONFUSABLES)) or _LOCALIZED_DIRECTIVE.search(plain):
+    if contains_instruction(plain):
         flags.append("prompt_injection")
     if _HYPE.search(plain):
         flags.append("promotional_hype")
@@ -199,22 +205,35 @@ def _available(item: Evidence) -> bool:
 
 
 def recover_publication(submission: Document, evidence: list[Evidence]) -> Document:
-    """Use a dated connector's URL and matching facts to recover missing metadata."""
-    if submission.published_at or submission.hypothetical or not submission.source_url:
+    """Recover a unique authoritative publication date, never a guessed event date.
+
+    With an explicit URL, require the independently retrieved artifact. For
+    text-only submissions, require a unique matching recent primary publication.
+    Conflicting or ambiguous dates leave the submission unresolved.
+    """
+    if submission.published_at or submission.hypothetical:
         return submission
-    requested = str(submission.source_url).split("#", 1)[0]
+    requested = str(submission.source_url).split("#", 1)[0] if submission.source_url else None
     symbols = {symbol.upper() for symbol in submission.symbols}
-    dates = {
-        item.published_at for item in evidence
-        if item.status == "verified" and _primary(item) and item.published_at
-        and (set(item.symbols) == symbols or item.kind == "regulator" and not item.symbols)
-        and any(str(url).split("#", 1)[0] == requested
-                for url in (item.source_url, item.attachment_url) if url is not None)
-        and citation_entailment(item.passage, submission.text) == "entailed"
-    }
+    dates = set()
+    for item in evidence:
+        if item.status != "verified" or not _primary(item) or not item.published_at:
+            continue
+        if set(item.symbols) != symbols and not (item.kind == "regulator" and not item.symbols):
+            continue
+        if requested and not any(
+            str(url).split("#", 1)[0] == requested
+            for url in (item.source_url, item.attachment_url) if url is not None
+        ):
+            continue
+        if citation_entailment(item.passage, submission.text) == "entailed":
+            dates.add(item.published_at)
     if len(dates) != 1:
         return submission
-    return submission.model_copy(update={"published_at": next(iter(dates))})
+    publication = next(iter(dates))
+    if not requested and not timedelta(0) <= utcnow() - publication <= _EVENT_WINDOW:
+        return submission
+    return submission.model_copy(update={"published_at": publication})
 
 
 def _primary(item: Evidence) -> bool:

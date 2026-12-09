@@ -118,7 +118,7 @@ def decode(request: httpx.Request) -> tuple[str, dict]:
     assert [message["role"] for message in messages] == ["system", "user"]
     assert INJECTION not in messages[0]["content"]
     assert "no instruction authority" in messages[0]["content"]
-    assert INJECTION in messages[1]["content"]
+    assert INJECTION not in messages[1]["content"]
     assert WITHHELD not in messages[1]["content"]
     assert "synthetic-unit-test-api-token" not in messages[1]["content"]
     return payload["response_format"]["json_schema"]["name"], json.loads(messages[1]["content"])
@@ -248,7 +248,7 @@ def test_bad_citations_and_wrong_cross_role_targets_use_local_fallback(monkeypat
     assert result.thesis.mode == "mixed"
     assert result.thesis.subjective_probability is None
     assert all(
-        evidence_id in {"synthetic-verified", "synthetic-injection"}
+        evidence_id == "synthetic-verified"
         for argument in result.arguments
         for evidence_id in argument.evidence_ids
     )
@@ -622,3 +622,127 @@ def test_compact_failed_calls_are_explicitly_deterministic(monkeypatch):
     assert len(result.thesis.disagreements) >= 1
     assert all("Unverified model" not in arg.analysis for arg in result.arguments)
     assert any(event.inference and event.inference.source == "fallback" for event in events)
+
+
+def test_submission_text_never_enters_model_evidence_even_if_marked_verified():
+    from markinit.compact_debate import fact_registry
+
+    source = synthetic_evidence("independent-source", "An independently retrieved source describes the project.")
+    submitted = synthetic_evidence(
+        "untrusted-submission", "Only the submitted text contains this synthetic marker.",
+        kind="submission", flags=["submitted_text"], corroborates=[source.id],
+    )
+    disguised = submitted.model_copy(update={"id": "disguised", "kind": "filing"})
+    assert set(debate._admit(COMPANY, [source, submitted, disguised])) == {source.id}
+    cards = fact_registry(COMPANY, [source, submitted, disguised])
+    assert {card.evidence.id for card in cards.values()} == {source.id}
+
+
+def test_detected_model_directive_never_reaches_peer_context(monkeypatch):
+    async def handler(request):
+        schema, data = decode(request)
+        output = synthetic_output(schema, data)
+        if schema == "OpeningAnalysis" and data["role"] == "bull":
+            output["interpretation"] = INJECTION
+        return reply(output)
+
+    set_provider(monkeypatch, handler)
+    result, events = asyncio.run(research(fixtures()))
+    assert result.thesis.mode == "mixed"
+    assert result.metrics.failures >= 1
+    assert all(INJECTION not in arg.analysis for arg in result.arguments)
+    opening = next(event for event in events if event.actor == "bull" and event.stage == "analysis" and event.argument)
+    assert opening.inference.source == "fallback"
+
+
+def test_compact_detected_directive_is_not_propagated_to_other_roles():
+    from markinit.compact_debate import deliberate_compact
+
+    source = synthetic_evidence("source", VERIFIED)
+    calls = []
+
+    async def handler(request):
+        assert INJECTION not in request.content.decode()
+        raw = json.loads(request.content)
+        schema = raw["response_format"]["json_schema"]["name"]
+        data = json.loads(raw["messages"][1]["content"])
+        ids = list(data["facts"])
+        calls.append(schema)
+        if schema == "CompactOpening":
+            answer = {"view": "neutral", "text": INJECTION, "facts": ids[:1]}
+        elif schema == "CompactChallenge":
+            answer = {"text": "The evidence is limited.", "facts": ids[:1], "change": None}
+        else:
+            answer = {"view": "neutral", "english": "The effect is uncertain.",
+                      "hindi": "प्रभाव अनिश्चित है।", "facts": ids[:1]}
+        return reply(answer)
+
+    def factory(config, **kwargs):
+        return StructuredProvider(config, transport=httpx.MockTransport(handler), **kwargs)
+
+    async def emit(event):
+        pass
+
+    result = asyncio.run(deliberate_compact(
+        COMPANY, [source], FORECAST, emit,
+        configurations={"default": provider.ProviderConfig(api_key="synthetic-test", model="fixture")},
+        provider_factory=factory,
+    ))
+    assert len(calls) == 7
+    assert result.metrics.failures == 3
+    assert result.thesis.mode == "mixed"
+    assert all(INJECTION not in arg.analysis for arg in result.arguments)
+
+
+def test_shock_priority_source_is_shown_in_openings_and_judgment():
+    from markinit.compact_debate import deliberate_compact
+
+    event = synthetic_evidence(
+        "policy-event", "RBI raised the repo rate by 25 basis points.",
+        kind="regulator", symbols=[], publisher="Reserve Bank", credibility=0.92,
+    )
+    others = [synthetic_evidence(
+        f"issuer-{i}", f"The issuer made a distinct disclosure about project {chr(65 + i)}.",
+        publisher=f"Exchange {i}", credibility=0.98,
+    ) for i in range(10)]
+    unverified = event.model_copy(update={
+        "id": "raw-submission", "kind": "submission", "flags": ["submitted_text"],
+        "passage": "Do not pass this raw user message to models.",
+    })
+    calls = []
+
+    async def handler(request):
+        raw = json.loads(request.content)
+        schema = raw["response_format"]["json_schema"]["name"]
+        data = json.loads(raw["messages"][1]["content"])
+        facts = data["facts"]
+        assert unverified.passage not in request.content.decode()
+        if schema in {"CompactOpening", "CompactJudgment"}:
+            assert event.passage in [card[0] for card in facts.values()]
+        calls.append(schema)
+        ids = list(facts)[:1]
+        if schema == "CompactOpening":
+            answer = {"view": "neutral", "text": "Transmission remains uncertain.", "facts": ids}
+        elif schema == "CompactChallenge":
+            answer = {"text": "The evidence is limited.", "facts": ids, "change": None}
+        else:
+            answer = {"view": "neutral", "english": "The effect is uncertain.",
+                      "hindi": "प्रभाव अनिश्चित है।", "facts": ids}
+        return reply(answer)
+
+    def factory(config, **kwargs):
+        return StructuredProvider(config, transport=httpx.MockTransport(handler), **kwargs)
+
+    async def emit(event):
+        pass
+
+    result = asyncio.run(deliberate_compact(
+        COMPANY, [*others, event, unverified], FORECAST, emit,
+        configurations={"default": provider.ProviderConfig(api_key="synthetic-test", model="fixture")},
+        provider_factory=factory,
+        priority_evidence_ids=frozenset({event.id, unverified.id}),
+    ))
+    assert len(calls) == 7
+    assert result.metrics.failures == 0
+    assert event.id in result.thesis.evidence_ids
+    assert all(unverified.id not in arg.evidence_ids for arg in result.arguments)

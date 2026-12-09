@@ -26,6 +26,7 @@ from .contracts import (
     RunEvent,
     Thesis,
 )
+from .evidence import contains_instruction
 from .inference_budget import InferenceBudget
 from .provider import (
     MODEL_POLICY_REJECTED,
@@ -148,7 +149,10 @@ class EvidenceNote(_Reply):
     citations: _Citations
 
 
-def _admit(company: Company, evidence: list[Evidence], *, prefer_company: bool = False) -> dict[str, Evidence]:
+def _admit(
+    company: Company, evidence: list[Evidence], *, prefer_company: bool = False,
+    priority_evidence_ids: frozenset[str] = frozenset(),
+) -> dict[str, Evidence]:
     by_id: dict[str, Evidence] = {}
     conflicts: set[str] = set()
     for item in evidence:
@@ -159,15 +163,21 @@ def _admit(company: Company, evidence: list[Evidence], *, prefer_company: bool =
         item.id: item
         for item in by_id.values()
         if item.status == "verified"
+        # A corroborated submission can be displayed in the audit, but only
+        # independently retrieved passages enter model context.
+        and item.kind != "submission"
+        and not {"submitted_text", "prompt_injection", "unattested_connector"}.intersection(item.flags)
         and item.id not in conflicts
         and item.source_url is not None
         and item.published_at is not None
         and item.passage.strip()
+        and not contains_instruction(item.title + "\n" + item.passage)
         and (not item.symbols or company.symbol in item.symbols)
     }
     ranked = sorted(
         by_id.values(),
         key=lambda item: (
+            item.id not in priority_evidence_ids,
             not item.symbols if prefer_company else False,
             -item.credibility,
             -len({
@@ -276,9 +286,10 @@ async def deliberate(
     fresh: bool = False,
     adaptive: bool = True,
     budget: InferenceBudget | None = None,
+    priority_evidence_ids: frozenset[str] = frozenset(),
 ) -> Debate:
     """Run up to four independent calls per panel round and a single judge call."""
-    admitted = _admit(company, evidence)
+    admitted = _admit(company, evidence, priority_evidence_ids=priority_evidence_ids)
     passages = {key: item.passage[:360] for key, item in admitted.items()}
     fact_cards: dict[str, _Citation] = {}
     evidence_cards = {}
@@ -302,7 +313,9 @@ async def deliberate(
                               "samples", "brier_score", "baseline_brier", "validation_count", "warning"}
     )
     context = {"company": company.model_dump(mode="json", include={"symbol", "name"})}
-    ranked_ids = sorted(admitted, key=lambda key: (not admitted[key].symbols, -admitted[key].credibility))
+    ranked_ids = sorted(admitted, key=lambda key: (
+        key not in priority_evidence_ids, not admitted[key].symbols, -admitted[key].credibility,
+    ))
     identity = [company.symbol, forecast.id, list(evidence_cards.values())]
     fallback_passages = _fallback_passages(admitted)
     statistical_en, statistical_hi = _forecast_statement(forecast)
@@ -419,9 +432,12 @@ async def deliberate(
 
             # Prefer passages cited by the challenged arguments. Opening
             # contexts stay independent and rank issuer or macro sources by lens.
-            ranked = (sorted(ranked_ids, key=lambda key: bool(admitted[key].symbols))
+            ranked = (sorted(ranked_ids, key=lambda key: (key not in priority_evidence_ids, bool(admitted[key].symbols)))
                       if role == "quant" else ranked_ids)
-            selected = list(dict.fromkeys(key for key in (*prefer, *ranked) if key in evidence_cards))
+            priority = [key for key in ranked if key in priority_evidence_ids][:1]
+            selected = list(dict.fromkeys(
+                key for key in (*priority, *prefer, *ranked) if key in evidence_cards
+            ))
             selected = selected[:4 if role == "judge" else 2]
             stage_context = context | {"evidence": [evidence_cards[key] for key in selected]}
             if role in {"quant", "judge"}:
@@ -443,6 +459,8 @@ async def deliberate(
                     )
                 ]
                 prose.extend(item.interpretation for item in getattr(answer, "disagreements", []))
+                if any(contains_instruction(value) for value in prose):
+                    raise ValueError("Model output contains a detected directive")
                 if any(_MEASUREMENT.search(value) for value in prose):
                     raise ValueError("Source measurements are withheld from unverified prose")
 

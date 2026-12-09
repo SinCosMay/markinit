@@ -32,6 +32,7 @@ from .debate import (
     _stance,
     deliberate,
 )
+from .evidence import contains_instruction
 from .inference_budget import InferenceBudget
 from .provider import ProviderConfig, StructuredProvider
 
@@ -76,8 +77,16 @@ class FactCard:
     structured: bool
 
 
-def fact_registry(company: Company, evidence: list[Evidence]) -> dict[str, FactCard]:
-    entries = sorted(_admit(company, evidence, prefer_company=True).values(), key=lambda item: not item.symbols)
+def fact_registry(
+    company: Company, evidence: list[Evidence], *,
+    priority_evidence_ids: frozenset[str] = frozenset(),
+) -> dict[str, FactCard]:
+    admitted = _admit(
+        company, evidence, prefer_company=True, priority_evidence_ids=priority_evidence_ids,
+    )
+    entries = sorted(admitted.values(), key=lambda item: (
+        item.id not in priority_evidence_ids, not item.symbols,
+    ))
     registry = {}
     seen = set()
     for item in entries:
@@ -114,46 +123,89 @@ def _ordered_ids(prefer: Iterable[str], offered: Iterable[str], registry: dict[s
     return list(dict.fromkeys(key for key in (*prefer, *offered) if key in registry))
 
 
-async def deliberate_compact(
-    company: Company, evidence: list[Evidence], forecast: Forecast,
-    emit: Callable[[RunEvent], Awaitable[None]], *,
-    configurations: dict[str, ProviderConfig | None], budget: InferenceBudget | None = None,
-    require_company_evidence: bool = False, provider_factory=StructuredProvider,
-) -> Debate:
-    """Three openings, three directed responses, and one evidence-weighted judge.
+_Opening = tuple[CompactOpening, Argument]
+_Finalist = tuple[CompactOpening, Argument, CompactChallenge]
 
-    A directed response can refine the analyst's opening in the same call.
-    Numerical and portfolio decisions remain entirely outside this protocol.
-    """
-    configs = {role: configurations.get(role, configurations.get("default")) for role in (*_ROLES, "judge")}
-    if not any(configs.values()):
-        return await deliberate(company, evidence, forecast, emit, configurations={})
-    registry = fact_registry(company, evidence)
-    if not registry:
-        await emit(RunEvent(actor="desk", stage="inference", state="degraded",
-                            message="No bounded source context is available; model calls skipped."))
-        return await deliberate(company, evidence, forecast, emit, configurations={})
-    if require_company_evidence and not any(company.symbol in card.evidence.symbols for card in registry.values()):
-        await emit(RunEvent(actor="desk", stage="inference", state="degraded",
-                            message="No bounded company-specific evidence is available; model calls skipped."))
-        return await deliberate(company, evidence, forecast, emit, configurations={})
-    default_ids = list(registry)
-    macro_ids = [key for key, card in registry.items() if not card.evidence.symbols]
-    issuer_ids = [key for key, card in registry.items() if company.symbol in card.evidence.symbols]
-    messages: list[Argument] = []
-    traces: list[InferenceTrace] = []
-    statistic_en, statistic_hi = _forecast_statement(forecast)
 
-    def cards(ids: Sequence[str]) -> dict:
+def _validate_reply(answer: _Reply, ids: Sequence[str]) -> None:
+    pieces = [answer]
+    if isinstance(answer, CompactChallenge) and answer.change:
+        pieces.append(answer.change)
+    allowed = set(ids)
+    for piece in pieces:
+        if len(set(piece.facts)) != len(piece.facts) or not set(piece.facts) <= allowed:
+            raise ValueError("Fact references must come from this role's evidence")
+        prose = [getattr(piece, key, "") for key in ("text", "english", "hindi")]
+        if any(contains_instruction(value) for value in prose):
+            raise ValueError("Model output contains a detected directive")
+        if any(_MEASUREMENT.search(value) for value in prose):
+            raise ValueError("Measurements must remain in facts")
+
+
+def _combined_metrics(snapshots: Sequence[ModelMetrics]) -> ModelMetrics:
+    totals = {
+        field: sum(getattr(snapshot, field) for snapshot in snapshots)
+        for field in ("requests", "failures", "cache_hits", "input_tokens", "output_tokens", "latency_ms")
+    }
+    for field in ("reasoning_tokens", "provider_cached_input_tokens"):
+        values = [getattr(metric, field) for metric in snapshots if getattr(metric, field) is not None]
+        totals[field] = sum(values) if values else None
+
+    def cost(field: str) -> float | None:
+        values = [getattr(metric, field) for metric in snapshots if metric.requests]
+        return sum(values) if values and all(value is not None for value in values) else None
+
+    return ModelMetrics(
+        **totals, estimated_cost_usd=cost("estimated_cost_usd"),
+        reported_cost_usd=cost("reported_cost_usd"),
+    )
+
+
+def _inference_mode(traces: Sequence[InferenceTrace]) -> str:
+    sources = {trace.source for trace in traces}
+    if sources == {"live"}:
+        return "frontier"
+    if sources == {"cache"}:
+        return "replayed"
+    return "mixed" if sources - {"fallback"} else "deterministic"
+
+
+class _CompactPanel:
+    """State for one debate; only admitted, bounded cards reach the provider."""
+
+    def __init__(
+        self, company: Company, forecast: Forecast,
+        emit: Callable[[RunEvent], Awaitable[None]],
+        registry: dict[str, FactCard],
+        configs: dict[str, ProviderConfig | None],
+        priority_evidence_ids: frozenset[str],
+    ):
+        self.company = company
+        self.forecast = forecast
+        self.emit = emit
+        self.registry = registry
+        self.configs = configs
+        self.default_ids = list(registry)
+        self.priority_ids = [key for key, card in registry.items() if card.evidence.id in priority_evidence_ids]
+        self.macro_ids = [key for key, card in registry.items() if not card.evidence.symbols]
+        self.issuer_ids = [key for key, card in registry.items() if company.symbol in card.evidence.symbols]
+        self.messages: list[Argument] = []
+        self.traces: list[InferenceTrace] = []
+        self.statistic_en, self.statistic_hi = _forecast_statement(forecast)
+
+    def cards(self, ids: Sequence[str]) -> dict:
+        registry = self.registry
         return {key: [registry[key].text, registry[key].evidence.publisher,
                       registry[key].evidence.published_at.date().isoformat(),
                       registry[key].evidence.credibility,
                       "atomic" if registry[key].structured else "excerpt"] for key in ids}
 
-    def create(role: Role, stage: int, stance: str, text: str, fact_ids: Sequence[str],
+    def create(self, role: Role, stage: int, stance: str, text: str, fact_ids: Sequence[str],
                *, revises: str | None = None, challenges: Sequence[str] = ()) -> Argument:
-        sources = [registry[key] for key in dict.fromkeys(fact_ids)]
-        digest = sha256(dumps([company.symbol, forecast.id, role, stage, text, fact_ids, revises, challenges]).encode()).hexdigest()
+        sources = [self.registry[key] for key in dict.fromkeys(fact_ids)]
+        digest = sha256(dumps([
+            self.company.symbol, self.forecast.id, role, stage, text, fact_ids, revises, challenges,
+        ]).encode()).hexdigest()
         claims = [GroundedClaim(
             id="claim:" + sha256(dumps([card.evidence.id, card.text]).encode()).hexdigest()[:32],
             evidence_id=card.evidence.id, statement=card.text, quote=card.text,
@@ -165,148 +217,136 @@ async def deliberate_compact(
             challenges=list(challenges), revises=revises,
         )
 
-    async def add(argument: Argument, stage: str, trace: InferenceTrace | None = None):
-        messages.append(argument)
-        await emit(RunEvent(
+    async def add(self, argument: Argument, stage: str, trace: InferenceTrace | None = None):
+        self.messages.append(argument)
+        await self.emit(RunEvent(
             actor=argument.role, stage=stage,
             state="degraded" if trace and trace.source == "fallback" else "complete",
             message="Recorded argument", argument=argument, inference=trace,
         ))
 
-    quant = create("quant", 1, _stance(forecast.probability), statistic_en, ())
-    await add(quant, "forecast")
+    async def call(self, clients, role, task, schema, data, ids):
+        provider = clients.get(self.configs[role])
+        audit: list[InferenceTrace] = []
+        if provider is None:
+            trace = InferenceTrace(source="fallback", failure="No configured model connection")
+            self.traces.append(trace)
+            return None, trace
 
-    async with AsyncExitStack() as stack:
-        clients = {
-            config: await stack.enter_async_context(provider_factory(
-                replace(config, max_output_tokens=min(config.max_output_tokens, 256)), budget=budget,
-            ))
-            for config in set(configs.values()) if config
-        }
+        def validate(answer):
+            _validate_reply(answer, ids)
 
-        async def call(role, task, schema, data, ids):
-            provider = clients.get(configs[role])
-            audit: list[InferenceTrace] = []
-            if provider is None:
-                trace = InferenceTrace(source="fallback", failure="No configured model connection")
-                traces.append(trace)
-                return None, trace
+        response = await provider.resolve(
+            f"{_PROMPT} {task}", {"company": self.company.symbol, "facts": self.cards(ids)} | data,
+            schema, validate, record=audit.append,
+        )
+        trace = audit[-1]
+        self.traces.append(trace)
+        return response, trace
 
-            def validate(answer):
-                pieces = [answer]
-                if isinstance(answer, CompactChallenge) and answer.change:
-                    pieces.append(answer.change)
-                for piece in pieces:
-                    if len(set(piece.facts)) != len(piece.facts) or not set(piece.facts) <= set(ids):
-                        raise ValueError("Fact references must come from this role's evidence")
-                    if any(_MEASUREMENT.search(getattr(piece, key, "")) for key in ("text", "english", "hindi")):
-                        raise ValueError("Measurements must remain in facts")
+    def opening_ids(self, role: str) -> list[str]:
+        # Shared anchor permits direct disagreement; rotate secondary context.
+        anchor = (self.priority_ids or self.issuer_ids or self.default_ids)[:1]
+        alternatives = [key for key in self.issuer_ids if key not in anchor]
+        if role == "bear" and len(alternatives) > 1:
+            alternatives = alternatives[1:] + alternatives[:1]
+        if role == "skeptic":
+            alternatives = self.macro_ids + alternatives[2:] + alternatives[:2]
+        return _ordered_ids([*anchor, *alternatives], self.default_ids, self.registry)[:2]
 
-            response = await provider.resolve(
-                f"{_PROMPT} {task}", {"company": company.symbol, "facts": cards(ids)} | data,
-                schema, validate, record=audit.append,
-            )
-            trace = audit[-1]
-            traces.append(trace)
-            return response, trace
+    async def opening(self, clients, role: Role) -> _Opening:
+        ids = self.opening_ids(role)
+        response, trace = await self.call(
+            clients, role, _LENSES[role] + " Make an independent opening.", CompactOpening, {}, ids,
+        )
+        frame = response or CompactOpening(
+            view="neutral", text="Available evidence leaves the effect uncertain.", facts=ids[:1],
+        )
+        prefix = "Unverified model interpretation: " if response is not None else "Deterministic analysis: "
+        item = self.create(role, 1, _STANCES[frame.view], prefix + frame.text, frame.facts)
+        await self.add(item, "analysis", trace)
+        return frame, item
 
-        async def opening(role):
-            # Shared anchor lets analysts disagree on the same record; rotate
-            # the second source to broaden coverage without adding calls.
-            anchor = (issuer_ids or default_ids)[:1]
-            alternatives = [key for key in issuer_ids if key not in anchor]
-            if role == "bear" and len(alternatives) > 1:
-                alternatives = alternatives[1:] + alternatives[:1]
-            if role == "skeptic":
-                alternatives = macro_ids + alternatives[2:] + alternatives[:2]
-            ids = _ordered_ids([*anchor, *alternatives], default_ids, registry)[:2]
-            response, trace = await call(role, _LENSES[role] + " Make an independent opening.", CompactOpening, {}, ids)
-            frame = response or CompactOpening(view="neutral", text="Available evidence leaves the effect uncertain.", facts=ids[:1])
-            prefix = "Unverified model interpretation: " if response is not None else "Deterministic analysis: "
-            item = create(role, 1, _STANCES[frame.view], prefix + frame.text, frame.facts)
-            await add(item, "analysis", trace)
-            return frame, item
+    async def rebut(self, clients, role: Role, own_position: _Opening, peer_position: _Opening) -> _Finalist:
+        own, original = own_position
+        opposite, target = peer_position
+        ids = _ordered_ids([*opposite.facts, *own.facts], (), self.registry) or self.default_ids[:1]
+        response, trace = await self.call(
+            clients, role,
+            _LENSES[role] + " Challenge one specific peer assumption. Revise your own view only if "
+            "the peer argument changes your stance, relied-on facts or conditions. Otherwise change is null.",
+            CompactChallenge,
+            {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}, ids,
+        )
+        critique = response or CompactChallenge(
+            text="What evidence would change this view?", facts=[], change=None,
+        )
+        prefix = "Unverified model objection: " if response is not None else "Deterministic objection: "
+        challenge = self.create(role, 2, original.stance, prefix + critique.text,
+                                critique.facts, challenges=[target.id])
+        await self.add(challenge, "challenge", trace)
+        revision = critique.change
+        if revision and revision != own:
+            updated = self.create(role, 3, _STANCES[revision.view], "Unverified model revision: " + revision.text,
+                                  revision.facts, revises=original.id)
+            await self.add(updated, "revision")
+            return revision, updated, critique
+        return own, original, critique
 
-        openings = dict(zip(_ROLES, await asyncio.gather(*(opening(role) for role in _ROLES)), strict=True))
-
-        async def rebut(role, peer):
-            own, original = openings[role]
-            opposite, target = openings[peer]
-            # Both sides' references must be inspectable; the union is at
-            # most four cards since each opening has at most two references.
-            ids = _ordered_ids([*opposite.facts, *own.facts], (), registry)
-            if not ids:
-                ids = default_ids[:1]
-            response, trace = await call(
-                role,
-                _LENSES[role] + " Challenge one specific peer assumption. Revise your own view only if "
-                "the peer argument changes your stance, relied-on facts or conditions. Otherwise change is null.",
-                CompactChallenge,
-                {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}, ids,
-            )
-            critique = response or CompactChallenge(text="What evidence would change this view?", facts=[], change=None)
-            prefix = "Unverified model objection: " if response is not None else "Deterministic objection: "
-            challenge = create(role, 2, original.stance, prefix + critique.text,
-                               critique.facts, challenges=[target.id])
-            await add(challenge, "challenge", trace)
-            revision = critique.change
-            if revision and revision != own:
-                updated = create(role, 3, _STANCES[revision.view], "Unverified model revision: " + revision.text,
-                                 revision.facts, revises=original.id)
-                await add(updated, "revision")
-                return revision, updated, critique
-            return own, original, critique
-
-        peers = (*_ROLES[1:], _ROLES[0])
-        finalists = await asyncio.gather(*(rebut(role, peer) for role, peer in zip(_ROLES, peers, strict=True)))
-        # A directly opposed view or fresh support warrants answering an
-        # incoming objection. Limit the extension to one targeted response.
+    async def followup(self, clients, finalists: list[_Finalist]) -> None:
+        """Address at most one novel or directly opposed incoming objection."""
         for index, (frame, argument, outgoing) in enumerate(finalists):
             peer_frame, _, incoming = finalists[index - 1]
             novel = set(incoming.facts) - set(frame.facts) - set(peer_frame.facts)
             if not novel and {frame.view, peer_frame.view} != {"up", "down"}:
                 continue
             role = _ROLES[index]
-            reply_ids = _ordered_ids([*incoming.facts, *frame.facts], (), registry) or default_ids[:1]
-            reply, trace = await call(
-                role, "Address the incoming challenge to your assessment.", CompactOpening,
+            reply_ids = _ordered_ids(
+                [*incoming.facts, *frame.facts], (), self.registry,
+            ) or self.default_ids[:1]
+            reply, trace = await self.call(
+                clients, role, "Address the incoming challenge to your assessment.", CompactOpening,
                 {"view": frame.text, "challenge": incoming.text}, reply_ids,
             )
             if reply:
-                answer = create(role, 3, _STANCES[reply.view], "Unverified model reply: " + reply.text,
-                                reply.facts, revises=argument.id)
-                await add(answer, "revision", trace)
+                answer = self.create(role, 3, _STANCES[reply.view], "Unverified model reply: " + reply.text,
+                                     reply.facts, revises=argument.id)
+                await self.add(answer, "revision", trace)
                 finalists[index] = (reply, answer, outgoing)
             else:
-                await emit(RunEvent(actor=role, stage="revision", state="degraded",
-                                    message="Incoming challenge retained for judgment.", inference=trace))
+                await self.emit(RunEvent(actor=role, stage="revision", state="degraded",
+                                         message="Incoming challenge retained for judgment.", inference=trace))
             break
 
-        # Pair each current position with the objection it received. Give
-        # the judge only source IDs it can inspect in this call.
+    def judgment_context(self, finalists: list[_Finalist]) -> tuple[list[str], dict]:
         selected = _ordered_ids(
-            [key for frame, _, critique in finalists for key in (*frame.facts, *critique.facts)],
-            default_ids, registry,
+            [*self.priority_ids[:1], *(key for frame, _, critique in finalists for key in (*frame.facts, *critique.facts))],
+            self.default_ids, self.registry,
         )[:6]
         shown = set(selected)
-        finalist_packets = []
+        packets = []
         for index, (frame, _, _) in enumerate(finalists):
             incoming = finalists[index - 1][2]
-            finalist_packets.append([
+            packets.append([
                 frame.text, [key for key in frame.facts if key in shown],
                 incoming.text, [key for key in incoming.facts if key in shown],
             ])
-        finalist_packets.sort(key=lambda item: item[0])
-        objections = sorted({item.analysis for item in messages if item.round == 2})
-        summary, trace = await call(
-            "judge",
+        packets.sort(key=lambda item: item[0])
+        forecast = self.forecast
+        return selected, {
+            "views_with_objections": packets,
+            "stat": {"benchmark": forecast.benchmark, "p": forecast.probability, "h": forecast.horizon_sessions,
+                     "brier": forecast.brier_score, "reference_brier": forecast.baseline_brier},
+        }
+
+    async def judgment(self, clients, finalists: list[_Finalist], quant: Argument) -> Thesis:
+        selected, context = self.judgment_context(finalists)
+        objections = sorted({item.analysis for item in self.messages if item.round == 2})
+        summary, trace = await self.call(
+            clients, "judge",
             "Weigh evidence quality and unresolved objections. Give neutral English and Hindi assessments "
             "where evidence is limited. Do not vote or generate a probability.",
-            CompactJudgment,
-            {"views_with_objections": finalist_packets,
-             "stat": {"benchmark": forecast.benchmark, "p": forecast.probability, "h": forecast.horizon_sessions,
-                      "brier": forecast.brier_score, "reference_brier": forecast.baseline_brier}},
-            selected,
+            CompactJudgment, context, selected,
         )
         decision = summary or CompactJudgment(
             view="neutral",
@@ -314,38 +354,70 @@ async def deliberate_compact(
             hindi="उपलब्ध साक्ष्य से बाज़ार का प्रभाव अनिश्चित है।", facts=selected[:1],
         )
         qualitative = f"Judge stance: {_STANCES[decision.view]}."
-        judge = create("judge", 4, _STANCES[decision.view], qualitative, decision.facts)
-        await add(judge, "judge", trace)
+        judge = self.create("judge", 4, _STANCES[decision.view], qualitative, decision.facts)
+        await self.add(judge, "judge", trace)
         source_lines = [f'Verified source [{fact.evidence_id}]: “{fact.statement}”' for fact in judge.claims]
         source_lines.extend(
-            f'Attributed source excerpt [{registry[key].evidence.id}]: “{registry[key].text}”'
-            for key in decision.facts if not registry[key].structured
+            f'Attributed source excerpt [{self.registry[key].evidence.id}]: “{self.registry[key].text}”'
+            for key in decision.facts if not self.registry[key].structured
         )
-        summary_text = "\n".join([qualitative, *source_lines])
-        snapshots = [client.snapshot() for client in clients.values()]
-
-    sources = {trace.source for trace in traces}
-    mode = ("frontier" if sources == {"live"} else "replayed" if sources == {"cache"}
-            else "mixed" if sources - {"fallback"} else "deterministic")
-    totals = {}
-    for field in ("requests", "failures", "cache_hits", "input_tokens", "output_tokens", "latency_ms"):
-        totals[field] = sum(getattr(snapshot, field) for snapshot in snapshots)
-    costs = [metric.estimated_cost_usd for metric in snapshots if metric.requests]
-    reported = [metric.reported_cost_usd for metric in snapshots if metric.requests]
-    for field in ("reasoning_tokens", "provider_cached_input_tokens"):
-        values = [getattr(metric, field) for metric in snapshots if getattr(metric, field) is not None]
-        totals[field] = sum(values) if values else None
-    metrics = ModelMetrics(
-        **totals, estimated_cost_usd=sum(costs) if costs and all(cost is not None for cost in costs) else None,
-        reported_cost_usd=sum(reported) if reported and all(cost is not None for cost in reported) else None,
-    )
-    return Debate(
-        arguments=messages, metrics=metrics,
-        thesis=Thesis(
-            summary=summary_text, evidence_ids=judge.evidence_ids,
+        english_prefix = "Unverified model interpretation: " if summary is not None else "Deterministic interpretation: "
+        hindi_prefix = "असत्यापित मॉडल व्याख्या: " if summary is not None else "नियम-आधारित व्याख्या: "
+        return Thesis(
+            summary="\n".join([qualitative, *source_lines]), evidence_ids=judge.evidence_ids,
             argument_ids=[*(argument.id for _, argument, _ in finalists), quant.id, judge.id],
             disagreements=objections,
-            explanation_en=statistic_en + "\n" + ("Unverified model interpretation: " if summary is not None else "Deterministic interpretation: ") + decision.english,
-            explanation_hi=statistic_hi + "\n" + ("असत्यापित मॉडल व्याख्या: " if summary is not None else "नियम-आधारित व्याख्या: ") + decision.hindi, mode=mode,
-        ),
-    )
+            explanation_en=self.statistic_en + "\n" + english_prefix + decision.english,
+            explanation_hi=self.statistic_hi + "\n" + hindi_prefix + decision.hindi,
+            mode=_inference_mode(self.traces),
+        )
+
+    async def run(self, budget, provider_factory) -> Debate:
+        quant = self.create("quant", 1, _stance(self.forecast.probability), self.statistic_en, ())
+        await self.add(quant, "forecast")
+        async with AsyncExitStack() as stack:
+            clients = {
+                config: await stack.enter_async_context(provider_factory(
+                    replace(config, max_output_tokens=min(config.max_output_tokens, 256)), budget=budget,
+                ))
+                for config in set(self.configs.values()) if config
+            }
+            openings = dict(zip(
+                _ROLES, await asyncio.gather(*(self.opening(clients, role) for role in _ROLES)), strict=True,
+            ))
+            peers = (*_ROLES[1:], _ROLES[0])
+            finalists = await asyncio.gather(*(
+                self.rebut(clients, role, openings[role], openings[peer])
+                for role, peer in zip(_ROLES, peers, strict=True)
+            ))
+            await self.followup(clients, finalists)
+            thesis = await self.judgment(clients, finalists, quant)
+            snapshots = [client.snapshot() for client in clients.values()]
+        return Debate(arguments=self.messages, metrics=_combined_metrics(snapshots), thesis=thesis)
+
+
+async def deliberate_compact(
+    company: Company, evidence: list[Evidence], forecast: Forecast,
+    emit: Callable[[RunEvent], Awaitable[None]], *,
+    configurations: dict[str, ProviderConfig | None], budget: InferenceBudget | None = None,
+    require_company_evidence: bool = False, provider_factory=StructuredProvider,
+    priority_evidence_ids: frozenset[str] = frozenset(),
+) -> Debate:
+    """Three openings, three directed responses, and one evidence-weighted judge.
+
+    A directed response can refine the analyst's opening in the same call.
+    Numerical and portfolio decisions remain entirely outside this protocol.
+    """
+    configs = {role: configurations.get(role, configurations.get("default")) for role in (*_ROLES, "judge")}
+    if not any(configs.values()):
+        return await deliberate(company, evidence, forecast, emit, configurations={}, priority_evidence_ids=priority_evidence_ids)
+    registry = fact_registry(company, evidence, priority_evidence_ids=priority_evidence_ids)
+    if not registry:
+        await emit(RunEvent(actor="desk", stage="inference", state="degraded",
+                            message="No bounded source context is available; model calls skipped."))
+        return await deliberate(company, evidence, forecast, emit, configurations={}, priority_evidence_ids=priority_evidence_ids)
+    if require_company_evidence and not any(company.symbol in card.evidence.symbols for card in registry.values()):
+        await emit(RunEvent(actor="desk", stage="inference", state="degraded",
+                            message="No bounded company-specific evidence is available; model calls skipped."))
+        return await deliberate(company, evidence, forecast, emit, configurations={}, priority_evidence_ids=priority_evidence_ids)
+    return await _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids).run(budget, provider_factory)

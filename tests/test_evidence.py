@@ -463,3 +463,39 @@ def test_known_official_url_cannot_relabel_publication_date(monkeypatch):
     assert wrong_day.status == "unverified"
     assert "source_publication_mismatch" in wrong_day.flags
     assert not wrong_day.corroborates
+
+
+def test_policy_rate_movements_preserve_units_direction_and_event_date():
+    compare = evidence.citation_entailment
+    premise = "The Reserve Bank of India increased the policy repo rate by 25 basis points on 9 December 2026."
+    assert compare(premise, "RBI hiked the repo rate by 0.25 percentage points on December 9, 2026.") == "entailed"
+    assert compare(premise, "RBI cut the repo rate by 25 bps on December 9, 2026.") == "contradicted"
+    assert compare(premise, premise.replace("25", "50")) == "contradicted"
+    assert compare(premise, premise.replace("9 December", "8 December")) == "insufficient"
+    assert compare(premise, "RBI raised the repo rate to 0.25 percent on December 9, 2026.") == "insufficient"
+    assert compare(premise, "RBI raised the repo rate by 0.25 percent on December 9, 2026.") == "insufficient"
+    assert compare(premise + " The decision was subsequently withdrawn.", premise.replace("25", "50")) == "insufficient"
+
+
+def test_text_only_event_date_requires_unique_recent_authoritative_match():
+    source_doc = connectors._attest(
+        "rbi", source_url="https://rbi.org.in/release/rate-fixture",
+        title="Synthetic policy update", text="RBI raised the repo rate by 25 basis points.",
+        kind="regulator", publisher="Reserve Bank of India", published_at=PUBLISHED, retrieved_at=NOW,
+    )
+    [source] = evidence.assess([source_doc], []).evidence
+    candidate = submission(text="The Reserve Bank of India hiked the policy repo rate by 0.25 percentage points.",
+                           source_url=None, published_at=None)
+    recovered = evidence.recover_publication(candidate, [source])
+    assert recovered.published_at == PUBLISHED
+    [checked] = evidence.assess([recovered], [source]).evidence
+    assert checked.status == "verified"
+    assert checked.corroborates == [source.id]
+    assert checked.source_url is None
+    assert checked.retrieval_url == source.source_url
+    old = source.model_copy(update={"id": "old", "published_at": NOW - timedelta(days=10)})
+    assert evidence.recover_publication(candidate, [source, old]).published_at is None
+    assert evidence.recover_publication(candidate, [old]).published_at is None
+    assert evidence.recover_publication(candidate, [source.model_copy(update={"status": "unverified"})]).published_at is None
+    wrong = candidate.model_copy(update={"text": candidate.text.replace("0.25", "0.50")})
+    assert evidence.recover_publication(wrong, [source]).published_at is None

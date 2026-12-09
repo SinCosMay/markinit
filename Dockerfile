@@ -16,4 +16,4 @@ COPY backend/ /app/backend/
 COPY --from=frontend /build/dist /app/frontend/dist
 USER markinit
 EXPOSE 8000
-CMD ["uvicorn", "markinit.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--limit-concurrency", "96"]
+CMD ["uvicorn", "markinit.api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-proxy-headers", "--limit-concurrency", "96"]
