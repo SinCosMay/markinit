@@ -349,3 +349,41 @@ def test_verified_rbi_market_observation_has_retrievable_inputs_and_is_withdrawn
         assert removed.status_code == 200
         current = client.get(f"/api/shocks/{run_id}").raise_for_status().json()["result"]
         assert current["status"] == "withdrawn" and current["policy_market_observation"] is None
+
+
+def test_run_timeout_cancellation_and_internal_errors_persist_safe_failure(tmp_path):
+    import asyncio
+
+    import pytest
+    from markinit.desk import Desk
+    from markinit.store import Store
+
+    engine = Desk(Store(str(tmp_path / "execution.sqlite")))
+    interrupted, expired, broken = (engine.store.create("research", "TCS") for _ in range(3))
+
+    async def interrupted_task():
+        raise asyncio.CancelledError
+
+    async def expires():
+        raise TimeoutError
+
+    async def breaks():
+        raise RuntimeError("Private details must not reach the API")
+
+    async def exercise():
+        with pytest.raises(asyncio.CancelledError):
+            await engine._execute(interrupted, interrupted_task)
+        await engine._execute(expired, expires)
+        await engine._execute(broken, breaks)
+        await engine.close()
+
+    asyncio.run(exercise())
+    for run, message in (
+        (interrupted, "Service stopped during this run."),
+        (expired, "Run exceeded its execution budget."),
+        (broken, "Analysis could not be completed. Start a new run."),
+    ):
+        row = engine.store.get(run)
+        assert row["state"] == "failed" and row["error"] == message
+    assert not engine.store.events(interrupted)
+    assert engine.store.events(expired)[-1].state == engine.store.events(broken)[-1].state == "failed"

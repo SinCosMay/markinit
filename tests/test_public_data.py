@@ -255,3 +255,86 @@ def test_serverless_initializes_without_lifespan_and_routes_static_separately(mo
     assert client.get("/api/unknown").status_code == 404
     result = client.get("/%2e%2e/sensitive.txt")
     assert "Hidden outside static root." not in result.text
+
+
+def test_shared_market_refresh_reuses_fresh_archive_and_rejects_aged_series(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    from markinit import desk as runtime
+
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(tmp_path / "missing-upstream"))
+    prices = snapshot(tmp_path / "fixture", "https://fixtures.example/approved/yahoo")
+    engine = runtime.Desk(Store(str(tmp_path / "desk.sqlite")))
+    calls = []
+
+    async def calculate():
+        ready, proceed = asyncio.Event(), asyncio.Event()
+
+        async def fetch(symbol):
+            calls.append(symbol)
+            ready.set()
+            await proceed.wait()
+            if len(calls) > 1:
+                return prices.model_copy(update={"symbol": "WRONG"})
+            return prices
+
+        monkeypatch.setattr(engine._market_input, "get", fetch)
+        left = asyncio.create_task(engine.market("RELIANCE", True))
+        await ready.wait()
+        right = asyncio.create_task(engine.market("RELIANCE", True))
+        await asyncio.sleep(0)
+        proceed.set()
+        assert await asyncio.gather(left, right) == [prices, prices]
+        assert await engine.market("RELIANCE", False) == prices
+        assert calls == ["RELIANCE"]
+        # The failed refresh can use the last valid series while it is still recent.
+        assert await engine.market("RELIANCE", True) == prices
+        monkeypatch.setattr(runtime, "utcnow", lambda: prices.retrieved_at + timedelta(days=11))
+        with pytest.raises(ValueError, match="invalid or empty series"):
+            await engine.market("RELIANCE", True)
+        assert calls == ["RELIANCE"] * 3
+        await engine.close()
+
+    asyncio.run(calculate())
+
+
+def test_revoking_public_snapshot_scope_hides_priced_runs_and_market_graph_nodes(monkeypatch, tmp_path):
+    import json
+
+    approved = tmp_path / "public"
+    prices = snapshot(approved, "https://fixtures.example/approved/market")
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(approved))
+    monkeypatch.delenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL", raising=False)
+    path = str(tmp_path / "desk.sqlite")
+    with TestClient(create_app(path)) as client:
+        store = Store(path)
+        run = store.create("research", "RELIANCE")
+        independent = store.create("research", "TCS")
+        with store.connect() as conn:
+            for identifier, market in ((run, prices.model_dump(mode="json")), (independent, None)):
+                payload = json.dumps({"market": market, "debate": {"thesis": {"mode": "frontier"}}})
+                conn.execute("UPDATE runs SET state='complete', result=? WHERE id=?", (payload, identifier))
+        assert client.get(f"/api/research/{run}").status_code == 200
+        assert client.get("/api/market/latest/RELIANCE").json()["symbol"] == "RELIANCE"
+        assert client.get("/api/market/latest/TCS").json() is None
+        assert client.get("/api/market/version").json() is None  # Only one symbol is present.
+        monkeypatch.delenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR")
+        assert client.get(f"/api/research/{run}").status_code == 410
+        assert client.get(f"/api/graph/{run}/market/missing").status_code == 410
+        assert client.get(f"/api/graph/{independent}/market/missing").status_code == 404
+        assert client.get("/api/recorded").json()["run_id"] == independent
+        assert client.get("/api/market/latest/RELIANCE").json() is None
+
+
+def test_invalid_public_bundle_fails_closed_instead_of_leaking_parse_errors(monkeypatch, tmp_path):
+    approved = tmp_path / "public"
+    snapshot(approved, "https://fixtures.example/approved")
+    target = approved / "RELIANCE.json"
+    target.write_bytes(b"{ truncated json")
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(approved))
+    with TestClient(create_app(str(tmp_path / "desk.sqlite"))) as client:
+        assert client.get("/api/market/version").json() is None
+        assert client.get("/api/market/latest/RELIANCE").json() is None
