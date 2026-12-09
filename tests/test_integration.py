@@ -1,18 +1,17 @@
 """Deterministic HTTP-level evaluation. All upstream facts and prices are test fixtures."""
 
 import hashlib
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
-
 from markinit import connectors
 from markinit.api import create_app
 from markinit.contracts import Bar, MarketSeries
 from markinit.universe import BENCHMARK
 
-PUBLISHED = datetime(2026, 11, 29, 5, tzinfo=timezone.utc)
-RETRIEVED = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+PUBLISHED = datetime(2026, 11, 29, 5, tzinfo=UTC)
+RETRIEVED = datetime(2026, 12, 1, 5, tzinfo=UTC)
 SOURCE = "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=12345"
 PASSAGE = "The Reserve Bank of India increased the policy repo rate by 25 basis points."
 
@@ -192,3 +191,14 @@ def test_shock_attribution_for_another_company_is_invalidated_on_source_withdraw
         assert after["evidence"][0]["status"] == "withdrawn"
         assert next(item for item in after["source_evidence"] if item["id"] == proof)["status"] == "withdrawn"
         assert after["previous_forecast"]["id"] == after["revised_forecast"]["id"]
+
+
+def test_rejected_requests_retain_security_headers(monkeypatch, tmp_path):
+    with prepare(monkeypatch, tmp_path) as client:
+        for length, status in (("invalid", 400), ("0", 411), ("110001", 413)):
+            response = client.post("/api/research", content=b"{}", headers={"content-length": length})
+            assert response.status_code == status
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["x-frame-options"] == "DENY"
+            assert response.headers["cache-control"] == "no-store"
+            assert "frame-ancestors 'none'" in response.headers["content-security-policy"]

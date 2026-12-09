@@ -3,17 +3,16 @@
 import asyncio
 import json
 from collections import OrderedDict
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
-
 from markinit import debate, provider
 from markinit.contracts import Company, Evidence, Forecast, RunEvent
 from markinit.provider import StructuredProvider
 
 COMPANY = Company(symbol="SYNTH", name="Synthetic Research Company", sector="Synthetic Sector")
-STAMP = datetime(2025, 1, 1, tzinfo=timezone.utc)
+STAMP = datetime(2025, 1, 1, tzinfo=UTC)
 FORECAST = Forecast(
     id="synthetic-forecast",
     symbol=COMPANY.symbol,
@@ -592,3 +591,34 @@ def test_compact_openings_diversify_and_challenges_receive_all_referenced_cards(
     assert len(set.union(*opening_sources)) == 4
     assert result.metrics.requests == 7
     assert result.metrics.failures == 0
+
+
+def test_compact_failed_calls_are_explicitly_deterministic(monkeypatch):
+    from markinit.compact_debate import deliberate_compact
+
+    evidence = [synthetic_evidence(
+        "compact-fallback", "Example Industries consolidated net profit for Q3 FY2027 was INR 90 crore.",
+    )]
+
+    async def handler(request):
+        return httpx.Response(503)
+
+    def factory(config, **kwargs):
+        return StructuredProvider(config, transport=httpx.MockTransport(handler), **kwargs)
+
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    result = asyncio.run(deliberate_compact(
+        COMPANY, evidence, FORECAST, emit,
+        configurations={"default": provider.ProviderConfig(api_key="synthetic-test", model="fixture")},
+        provider_factory=factory,
+    ))
+    assert result.thesis.mode == "deterministic"
+    assert "Deterministic interpretation:" in result.thesis.explanation_en
+    assert all(item.startswith("Deterministic objection:") for item in result.thesis.disagreements)
+    assert len(result.thesis.disagreements) >= 1
+    assert all("Unverified model" not in arg.analysis for arg in result.arguments)
+    assert any(event.inference and event.inference.source == "fallback" for event in events)

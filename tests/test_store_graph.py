@@ -1,6 +1,16 @@
 from datetime import date
 
-from markinit.contracts import Argument, Debate, Evidence, Forecast, GroundedClaim, Portfolio, RunEvent, Thesis, utcnow
+from markinit.contracts import (
+    Argument,
+    Debate,
+    Evidence,
+    Forecast,
+    GroundedClaim,
+    Portfolio,
+    RunEvent,
+    Thesis,
+    utcnow,
+)
 from markinit.graph import invalidate_graph, research_graph
 from markinit.store import Store
 

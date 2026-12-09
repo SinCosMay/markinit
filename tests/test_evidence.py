@@ -1,18 +1,18 @@
 import asyncio
 import hashlib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from xml.sax.saxutils import escape
 
 import httpx
 import pytest
-
 from markinit import connectors, evidence
 from markinit.contracts import Document
 from markinit.universe import COMPANIES
 
-NOW = datetime(2026, 12, 9, 13, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 9, 13, 30, tzinfo=UTC)
 PUBLISHED = NOW - timedelta(days=1)
+PUBLISHED_RSS = format_datetime(PUBLISHED)
 COMPANY = COMPANIES["RELIANCE"]
 EXCHANGE_LINK = "https://nsearchives.nseindia.in/corporate/filing-20261208.pdf"
 PASSAGE = "Reliance Industries consolidated revenue for Q2 FY2026 was INR 500 crore."
@@ -39,7 +39,7 @@ def mock_http(monkeypatch, handler):
     return requests
 
 
-def rss_item(title, passage, link, published=format_datetime(PUBLISHED)):
+def rss_item(title, passage, link, published=PUBLISHED_RSS):
     return (
         f"<item><title>{escape(title)}</title><description>{escape(passage)}</description>"
         f"<link>{escape(link)}</link><pubDate>{escape(published)}</pubDate></item>"
@@ -144,9 +144,9 @@ def test_filing_rbi_and_exchange_dates(monkeypatch):
     assert [row.kind for row in results] == ["filing", "regulator", "exchange"]
     assert [row.status for row in results] == ["verified", "verified", "verified"]
     assert [row.published_at for row in results] == [
-        datetime(2026, 12, 8, 11, 30, tzinfo=timezone.utc),
-        datetime(2026, 12, 8, 11, 30, tzinfo=timezone.utc),
-        datetime(2026, 12, 8, 11, 30, 0, 840000, tzinfo=timezone.utc),
+        datetime(2026, 12, 8, 11, 30, tzinfo=UTC),
+        datetime(2026, 12, 8, 11, 30, tzinfo=UTC),
+        datetime(2026, 12, 8, 11, 30, 0, 840000, tzinfo=UTC),
     ]
     assert results[1].passage == "RBI issued a bulletin.\nLiquidity rose."
     assert results[1].symbols == []
@@ -327,14 +327,14 @@ def test_same_source_revision_withdraws_superseded_passage(monkeypatch):
 
 def market_response(symbol="RELIANCE.NS", **updates):
     dates = [
-        datetime(2026, 12, day, 3, 45, tzinfo=timezone.utc).timestamp()
+        datetime(2026, 12, day, 3, 45, tzinfo=UTC).timestamp()
         for day in (9, 7, 10, 8)
     ]
     return {"chart": {"result": [{
         "meta": {
             "symbol": symbol, "currency": "INR", "exchangeTimezoneName": "Asia/Kolkata",
             "dataGranularity": "1d", "currentTradingPeriod": {
-                "regular": {"end": int(datetime(2026, 12, 9, 10, tzinfo=timezone.utc).timestamp())},
+                "regular": {"end": int(datetime(2026, 12, 9, 10, tzinfo=UTC).timestamp())},
             },
         } | updates,
         "timestamp": [int(date) for date in dates],

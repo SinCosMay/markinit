@@ -3,7 +3,6 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-
 from markinit import connectors, debate
 from markinit.api import create_app
 from markinit.contracts import Bar, MarketSeries, utcnow
@@ -95,14 +94,48 @@ def test_public_db_cannot_serve_private_or_unclassified_archives(monkeypatch, tm
         for path in ("research", "audit", "graph", "revisions"):
             assert app.get(f"/api/{path}/{run_id}").status_code == 404
         assert app.get(f"/api/graph/{run_id}/market/private-input").status_code == 404
-    with pytest.raises(RuntimeError, match="separate database"):
-        with TestClient(create_app(private.path)):
-            pytest.fail("Public server started against a private database")
+    with pytest.raises(RuntimeError, match="separate database"), TestClient(create_app(private.path)):
+        pytest.fail("Public server started against a private database")
 
     unclassified = Store(str(tmp_path / "unclassified.sqlite"))
     series = snapshot(tmp_path / "archive", "https://fixtures.example/private-data")
     with unclassified.connect() as conn:
         conn.execute("INSERT INTO market_inputs VALUES (?, ?)", ("private-input", series.model_dump_json()))
-    with pytest.raises(RuntimeError, match="unclassified research data"):
-        with TestClient(create_app(unclassified.path)):
-            pytest.fail("Public server started against an unclassified market archive")
+    with pytest.raises(RuntimeError, match="unclassified research data"), TestClient(create_app(unclassified.path)):
+        pytest.fail("Public server started against an unclassified market archive")
+
+
+@pytest.mark.parametrize("source", [
+    "https://fixtures.example/data?api-key=synthetic",
+    "https://fixtures.example/data?access_token=",
+    "https://synthetic:synthetic@fixtures.example/data",
+])
+def test_snapshot_rejects_authorization_in_source_url(monkeypatch, tmp_path, source):
+    approved = tmp_path / "approved"
+    snapshot(approved, source)
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(approved))
+    with pytest.raises(ValueError, match="authorization material"):
+        asyncio.run(MarketInput().get("RELIANCE"))
+
+
+def test_snapshot_rejects_path_escape_and_oversized_input(monkeypatch, tmp_path):
+    approved = tmp_path / "approved"
+    approved.mkdir()
+    outside = tmp_path / "outside"
+    snapshot(outside, "https://fixtures.example/outside")
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(approved))
+    with pytest.raises(ValueError, match="supported research universe"):
+        asyncio.run(MarketInput().get("../outside/RELIANCE"))
+    target = approved / "RELIANCE.json"
+    target.symlink_to(outside / "RELIANCE.json")
+    with pytest.raises(ValueError, match="approved directory"):
+        asyncio.run(MarketInput().get("RELIANCE"))
+    target.unlink()
+    target.write_bytes(b"x" * 2_000_001)
+    with pytest.raises(ValueError, match="input limit"):
+        asyncio.run(MarketInput().get("RELIANCE"))
+    target.write_text((outside / "RELIANCE.json").read_text().replace('"RELIANCE"', '"TCS"'))
+    with pytest.raises(ValueError, match="does not match"):
+        asyncio.run(MarketInput().get("RELIANCE"))

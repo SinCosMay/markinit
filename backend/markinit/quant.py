@@ -214,8 +214,8 @@ def portfolio(
     drawdown = max(0.0, 1 - equity[-1] / max(equity)) if equity else 0.0
     triggered = drawdown >= DRAWDOWN_LIMIT or isclose(drawdown, DRAWDOWN_LIMIT, abs_tol=1e-12)
     notes = [
-        "Long-only paper weights use twice the forecast edge above 50%, capped per position. "
-        "Sector and total limits scale weights proportionally. Unallocated weight stays in cash."
+        ("Long-only paper weights use twice the forecast edge above 50%, capped per position. "
+         "Sector and total limits scale weights proportionally. Unallocated weight stays in cash.")
     ]
     if triggered:
         notes.append("Current peak-to-trough drawdown reached the limit. All allocation is in cash.")

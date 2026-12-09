@@ -1,14 +1,13 @@
 """Chronological and matching regressions using synthetic market data only."""
 
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from math import exp, sin
 from pathlib import Path
 from runpy import run_path
 from statistics import fmean
 
 import pytest
-
 from markinit.contracts import Bar, MarketSeries
 from markinit.forecast_candidate import PROTOCOL_DATE, Period, fit_candidate, periods
 from markinit.quant import forecast
@@ -49,7 +48,7 @@ def _series(symbol: str, start: date, end: date, *, missing: date | None = None)
             bars.append(Bar(date=day, close=100 * base * exp(0.01 * weight * sin(index / (19 + weight)))))
     return MarketSeries(
         symbol=symbol, source_url="https://synthetic.invalid/prices",
-        retrieved_at=datetime.combine(end, datetime.min.time(), timezone.utc), bars=bars,
+        retrieved_at=datetime.combine(end, datetime.min.time(), UTC), bars=bars,
     )
 
 

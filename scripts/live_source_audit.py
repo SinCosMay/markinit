@@ -12,12 +12,19 @@ import os
 import re
 from collections import Counter
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
 from markinit.compact_debate import fact_registry
-from markinit.contracts import CompanyResearch, Document, ShockRequest, ShockResult, utcnow
+from markinit.contracts import (
+    CompanyResearch,
+    Document,
+    ShockRequest,
+    ShockResult,
+    utcnow,
+)
 from markinit.desk import Desk
 from markinit.evidence import assess, recover_publication
 from markinit.store import Store
@@ -47,7 +54,7 @@ async def audit_shocks(desk: Desk, baseline: CompanyResearch, source) -> dict:
     for name, request, expected in tests:
         run_id = desk.store.create("shock", symbol, baseline.run_id)
         started = monotonic()
-        await desk._execute(run_id, lambda: desk.shock(run_id, baseline, request))
+        await desk._execute(run_id, partial(desk.shock, run_id, baseline, request))
         row = desk.store.get(run_id)
         if row is None or row["state"] != "complete" or not row["result"]:
             report[name] = {"passed": False, "state": row["state"] if row else "missing"}

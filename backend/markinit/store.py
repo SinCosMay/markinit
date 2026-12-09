@@ -7,7 +7,15 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .contracts import Evidence, EvidenceGraph, Forecast, MarketSeries, Portfolio, RunEvent, utcnow
+from .contracts import (
+    Evidence,
+    EvidenceGraph,
+    Forecast,
+    MarketSeries,
+    Portfolio,
+    RunEvent,
+    utcnow,
+)
 from .inference_budget import initialize_inference_ledger
 
 

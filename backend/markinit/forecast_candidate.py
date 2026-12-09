@@ -37,7 +37,7 @@ def periods(stock: MarketSeries, benchmark: MarketSeries) -> list[Period]:
     benchmark_prices, _ = validated_prices(benchmark)
     days = sorted(stock_prices.keys() & benchmark_prices.keys())
     benchmark_logs = [log(benchmark_prices[day]) for day in days]
-    relative_logs = [log(stock_prices[day]) - value for day, value in zip(days, benchmark_logs)]
+    relative_logs = [log(stock_prices[day]) - value for day, value in zip(days, benchmark_logs, strict=True)]
 
     result = []
     for index in range(LOOKBACK, len(days) - HORIZON, HORIZON):
@@ -78,7 +78,7 @@ class _Scaling:
 
     @classmethod
     def fit(cls, rows: list[Period]) -> "_Scaling":
-        columns = list(zip(*(row.features for row in rows)))
+        columns = list(zip(*(row.features for row in rows), strict=True))
         return cls(tuple(map(fmean, columns)), tuple(map(pstdev, columns)))
 
     def design_row(self, values: tuple[float, ...]) -> tuple[float, ...]:
@@ -98,20 +98,20 @@ def _solve_logit(
     # Logistic curvature is at most 1/4. The mean squared row norm bounds the
     # largest eigenvalue of the design's second-moment matrix.
     step = 1 / (0.25 * fmean(fsum(value**2 for value in row) for row in design) + max(penalties))
-    columns = tuple(zip(*design))
+    columns = tuple(zip(*design, strict=True))
     coefficients = (0.0,) * len(penalties)
     for _ in range(10_000):
         residuals = [
-            _sigmoid(offset + fsum(value * weight for value, weight in zip(row, coefficients))) - outcome
+            _sigmoid(offset + fsum(value * weight for value, weight in zip(row, coefficients, strict=True))) - outcome
             for row, outcome, offset in zip(design, outcomes, offsets, strict=True)
         ]
         gradient = tuple(
-            fmean(value * residual for value, residual in zip(column, residuals)) + penalty * weight
+            fmean(value * residual for value, residual in zip(column, residuals, strict=True)) + penalty * weight
             for column, penalty, weight in zip(columns, penalties, coefficients, strict=True)
         )
         if max(map(abs, gradient)) < 1e-9:
             return coefficients
-        coefficients = tuple(weight - step * slope for weight, slope in zip(coefficients, gradient))
+        coefficients = tuple(weight - step * slope for weight, slope in zip(coefficients, gradient, strict=True))
     raise ValueError("Logistic regression did not converge.")
 
 
@@ -135,7 +135,7 @@ class _LogisticModel:
         return cls(scaling, coefficients)
 
     def logit(self, values: tuple[float, ...]) -> float:
-        return fsum(weight * value for weight, value in zip(self.coefficients, self.scaling.design_row(values)))
+        return fsum(weight * value for weight, value in zip(self.coefficients, self.scaling.design_row(values), strict=True))
 
 
 @dataclass(frozen=True)

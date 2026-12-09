@@ -196,7 +196,7 @@ async def bounded_chunks(response: httpx.Response, limit: int) -> AsyncIterator[
 def json_object(data: bytes | bytearray) -> dict:
     payload = json.loads(data)
     if not isinstance(payload, dict):
-        raise ValueError("Expected a provider JSON object")
+        raise TypeError("Expected a provider JSON object")
     return payload
 
 
@@ -392,7 +392,7 @@ def _openai_efforts(model: object) -> tuple[str, ...]:
 def catalog_page(provider: str, payload: dict) -> tuple[list[dict], dict[str, str]]:
     rows = payload["models" if provider == "chatgpt" or provider in _GEMINI else "data"]
     if not isinstance(rows, list):
-        raise ValueError("Invalid provider model catalog")
+        raise TypeError("Invalid provider model catalog")
     models = []
     for row in rows:
         if not isinstance(row, dict):

@@ -14,11 +14,24 @@ from subprocess import SubprocessError, run
 from time import monotonic
 
 from . import connectors
-from .contracts import (
-    Company, CompanyResearch, Debate, Document, Evidence, EvidenceGraph, Forecast,
-    MarketSeries, Portfolio, RunEvent, RunProvenance, ShockRequest, ShockResult, StressResult, utcnow,
-)
 from .compact_debate import deliberate_compact
+from .contracts import (
+    Company,
+    CompanyResearch,
+    Debate,
+    Document,
+    Evidence,
+    EvidenceGraph,
+    Forecast,
+    MarketSeries,
+    Portfolio,
+    RunEvent,
+    RunProvenance,
+    ShockRequest,
+    ShockResult,
+    StressResult,
+    utcnow,
+)
 from .debate import deliberate
 from .evidence import assess, recover_publication
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
@@ -40,9 +53,9 @@ def application_commit() -> str:
         return configured[:80]
     try:
         repo = Path(__file__).resolve().parents[2]
-        options = {"cwd": repo, "text": True, "capture_output": True, "check": True, "timeout": 2}
-        identity = run(["git", "rev-parse", "HEAD"], **options).stdout.strip()
-        changed = run(["git", "status", "--porcelain", "--untracked-files=no"], **options).stdout.strip()
+        options = {"cwd": repo, "text": True, "capture_output": True, "timeout": 2}
+        identity = run(["git", "rev-parse", "HEAD"], check=True, **options).stdout.strip()
+        changed = run(["git", "status", "--porcelain", "--untracked-files=no"], check=True, **options).stdout.strip()
         return identity + ("-dirty" if changed else "")
     except (OSError, SubprocessError):
         return "unrecorded"
@@ -133,7 +146,7 @@ class Desk:
             async with asyncio.timeout(18):
                 documents, warnings = await connectors.fetch_documents(company)
             return [doc for doc in documents if doc.origin == "connector"], warnings
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - an upstream connector failure must not block research.
             log.info("Source refresh failed for %s (%s)", company.symbol, type(exc).__name__)
             return [], ["Disclosure, macro and news sources could not be refreshed."]
 
@@ -207,13 +220,15 @@ class Desk:
         }
         by_symbol: dict[str, list[str]] = {}
         for run_id in targets:
-            if run_id != triggering_run and (run := self.store.get(run_id)):
-                if run["kind"] in {"research", "shock"}:
-                    symbols = {run["symbol"]}
-                    if run["kind"] == "shock" and run["result"]:
-                        symbols.update(run["result"]["affected_companies"])
-                    for symbol in symbols.intersection(COMPANIES):
-                        by_symbol.setdefault(symbol, []).append(run_id)
+            if run_id == triggering_run or not (run := self.store.get(run_id)):
+                continue
+            if run["kind"] not in {"research", "shock"}:
+                continue
+            symbols = {run["symbol"]}
+            if run["kind"] == "shock" and run["result"]:
+                symbols.update(run["result"]["affected_companies"])
+            for symbol in symbols.intersection(COMPANIES):
+                by_symbol.setdefault(symbol, []).append(run_id)
         triggering = self.store.get(triggering_run)
         if triggering and triggering["kind"] == "research":
             for original_id in by_symbol.pop(triggering["symbol"], []):
@@ -352,7 +367,7 @@ class Desk:
         body = f"{shock.title} {shock.text}"
         matched = [
             company for company in COMPANIES.values()
-            if re.search(rf"(?<!\w)(?:{re.escape(company.symbol)}|{re.escape(company.name)})(?!\w)", body, re.I)
+            if re.search(rf"(?<!\w)(?:{re.escape(company.symbol)}|{re.escape(company.name)})(?!\w)", body, re.IGNORECASE)
         ]
         return matched or [focus]
 

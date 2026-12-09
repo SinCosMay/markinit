@@ -7,13 +7,13 @@ import re
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
 from math import isfinite
 from threading import Lock
 from time import monotonic
-from typing import TypeVar
+from typing import Self, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -21,9 +21,9 @@ from pydantic import BaseModel
 from . import provider_transport as wire
 from .contracts import InferenceTrace, ModelMetrics
 from .inference_budget import (
-    BudgetDenied,
     INFERENCE_LEDGER_REQUIRED,
     INFERENCE_PAUSED,
+    BudgetDenied,
     InferenceBudget,
     InferenceReservation,
     live_inference_disabled,
@@ -169,7 +169,7 @@ def _retry_after(value: str | None) -> float | None:
     except ValueError:
         try:
             date = parsedate_to_datetime(value)
-            delay = (date - datetime.now(timezone.utc)).total_seconds()
+            delay = (date - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             return None
     return max(0, delay) if isfinite(delay) else None
@@ -291,6 +291,105 @@ async def discover_models(
     return list(models.values())
 
 
+def _failure_message(exc: Exception, stage: str | None) -> str:
+    if isinstance(exc, (BudgetDenied, _CoolingDown)):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Provider returned HTTP {exc.response.status_code}"
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return "Provider deadline exceeded"
+    if isinstance(exc, httpx.HTTPError):
+        return "Provider connection failed"
+    if isinstance(exc, wire.ResponseTooLarge):
+        return "Provider response exceeded the byte limit"
+    return stage or "Provider did not complete the requested response"
+
+
+@dataclass
+class _InferenceAttempt:
+    """Track one outbound call, its reservation, and its auditable outcome."""
+
+    provider: "StructuredProvider"
+    request: dict
+    started: float = field(default_factory=monotonic)
+    reservation: InferenceReservation | None = None
+    sent: bool = False
+    accepted: bool = False
+    usage: tuple[int | None, int | None, float | None] | None = None
+    failure: str | None = None
+    request_id: str | None = None
+    response_id: str | None = None
+    response_model: str | None = None
+    reported_cost: float | None = None
+    reasoning_tokens: int | None = None
+    cached_input_tokens: int | None = None
+
+    def record_headers(self, headers: httpx.Headers) -> None:
+        identifier = headers.get("x-request-id") or headers.get("request-id")
+        if identifier and re.fullmatch(r"[A-Za-z0-9_.:-]{4,128}", identifier):
+            self.request_id = identifier
+
+    def admit(self) -> None:
+        budget = self.provider._budget
+        if budget is None:
+            if not self.provider._mock_transport:
+                raise BudgetDenied(INFERENCE_LEDGER_REQUIRED)
+            return
+        output_cap = wire.inference_output_cap(self.provider.config.provider, self.request)
+        if output_cap is None:
+            raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
+        # Include the complete serialized request and provider framing margin.
+        input_estimate = len(json.dumps(self.request, ensure_ascii=False).encode("utf-8")) + 256
+        self.reservation = budget.reserve(input_estimate, output_cap)
+
+    def mark_sent(self) -> None:
+        self.sent = True
+        self.provider.metrics.requests += 1
+
+    def record_identity(self, payload: dict) -> None:
+        identifier = payload.get("model") or payload.get("modelVersion")
+        if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{2,160}", identifier):
+            self.response_model = identifier
+        identifier = payload.get("id") or payload.get("responseId")
+        if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{4,160}", identifier):
+            self.response_id = identifier
+
+    def account(self, payload: dict) -> None:
+        provider = self.provider
+        self.usage = provider._record_usage(payload)
+        if provider._budget is not None and self.reservation is not None:
+            provider._budget.settle(self.reservation, self.usage[0], self.usage[1])
+        self.reported_cost = wire.usage(provider.config.provider, payload)[2]
+        if self.reported_cost is None:
+            provider._unreported_cost = True
+        else:
+            provider._reported_cost = (provider._reported_cost or 0) + self.reported_cost
+        self.reasoning_tokens, self.cached_input_tokens = wire.usage_details(provider.config.provider, payload)
+        if self.reasoning_tokens is not None:
+            provider.metrics.reasoning_tokens = (provider.metrics.reasoning_tokens or 0) + self.reasoning_tokens
+        if self.cached_input_tokens is not None:
+            provider.metrics.provider_cached_input_tokens = (
+                (provider.metrics.provider_cached_input_tokens or 0) + self.cached_input_tokens
+            )
+
+    def trace_values(self) -> dict:
+        provider = self.provider
+        if self.usage is None and self.sent:
+            provider._unknown_cost = True
+            provider._unreported_cost = True
+        elapsed = round((monotonic() - self.started) * 1000)
+        provider.metrics.latency_ms += elapsed
+        input_tokens, output_tokens, cost = self.usage or (None, None, None)
+        return {
+            "source": "live" if self.accepted else "fallback", "latency_ms": elapsed,
+            "input_tokens": input_tokens, "output_tokens": output_tokens, "estimated_cost_usd": cost,
+            "reported_cost_usd": self.reported_cost, "reasoning_tokens": self.reasoning_tokens,
+            "provider_cached_input_tokens": self.cached_input_tokens,
+            "failure": self.failure if self.accepted or self.failure else "Provider call interrupted",
+            "request_id": self.request_id, "response_id": self.response_id, "response_model": self.response_model,
+        }
+
+
 class StructuredProvider:
     """One client and one deadline per debate. Share only validated responses in memory."""
 
@@ -309,7 +408,7 @@ class StructuredProvider:
         self._deadline = monotonic() + config.debate_timeout_seconds
         self._client = _client(transport)
 
-    async def __aenter__(self) -> "StructuredProvider":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -345,6 +444,71 @@ class StructuredProvider:
             ):
                 output.estimated_cost_usd = 0
         return output
+
+    def _cached_response(
+        self, cache_key: str | None, output_model: type[_Output], validate: Callable[[_Output], None],
+    ) -> _Output | None:
+        if cache_key is None:
+            return None
+        with _CACHE_LOCK:
+            raw = _CACHE.get(cache_key)
+            if raw is not None:
+                _CACHE.move_to_end(cache_key)
+        if raw is None:
+            return None
+        try:
+            parsed = output_model.model_validate_json(raw)
+            validate(parsed)
+        except ValueError:
+            with _CACHE_LOCK:
+                _CACHE.pop(cache_key, None)
+            return None
+        self.metrics.cache_hits += 1
+        return parsed
+
+    def _cache_response(self, cache_key: str | None, raw: str) -> None:
+        if cache_key is None:
+            return
+        with _CACHE_LOCK:
+            _CACHE[cache_key] = raw
+            _CACHE.move_to_end(cache_key)
+            while len(_CACHE) > self.config.cache_size:
+                _CACHE.popitem(last=False)
+
+    async def _resolve_live(
+        self, base: httpx.URL, path: str, request: dict, deadline: float,
+        output_model: type[_Output], validate: Callable[[_Output], None],
+        finish: Callable[..., None], cache_key: str | None,
+    ) -> _Output | None:
+        attempt = _InferenceAttempt(self, request)
+        try:
+            try:
+                payload = await _exchange(
+                    self._client, self.config, base, path, deadline,
+                    request=request, record_headers=attempt.record_headers,
+                    admit=attempt.admit, send=attempt.mark_sent,
+                )
+            except _StreamQuotaExhausted as exc:
+                attempt.account(exc.payload)
+                raise
+            attempt.record_identity(payload)
+            attempt.account(payload)
+            raw = wire.completion_text(self.config.provider, payload)
+            attempt.failure = MODEL_SCHEMA_REJECTED
+            parsed = output_model.model_validate_json(raw)
+            attempt.failure = MODEL_POLICY_REJECTED
+            validate(parsed)
+            attempt.accepted = True
+            attempt.failure = None
+        except _PROVIDER_ERRORS as exc:
+            self.metrics.failures += 1
+            attempt.failure = _failure_message(exc, attempt.failure)
+            return None
+        finally:
+            finish(**attempt.trace_values())
+
+        self._cache_response(cache_key, raw)
+        return parsed
 
     async def resolve(
         self,
@@ -393,141 +557,11 @@ class StructuredProvider:
             self.metrics.failures += 1
             finish(failure="Invalid request configuration")
             return None
-        if cache_key is not None:
-            with _CACHE_LOCK:
-                raw = _CACHE.get(cache_key)
-                if raw is not None:
-                    _CACHE.move_to_end(cache_key)
-            if raw is not None:
-                try:
-                    parsed = output_model.model_validate_json(raw)
-                    validate(parsed)
-                except ValueError:
-                    with _CACHE_LOCK:
-                        _CACHE.pop(cache_key, None)
-                else:
-                    self.metrics.cache_hits += 1
-                    finish(source="cache", input_tokens=0, output_tokens=0, estimated_cost_usd=0.0)
-                    return parsed
-
+        cached = self._cached_response(cache_key, output_model, validate)
+        if cached is not None:
+            finish(source="cache", input_tokens=0, output_tokens=0, estimated_cost_usd=0.0)
+            return cached
         if deadline <= monotonic():
             finish(failure="Expert panel deadline exhausted")
             return None
-
-        started = monotonic()
-        budget = self._budget
-        reservation: InferenceReservation | None = None
-        sent = False
-        usage: tuple[int | None, int | None, float | None] | None = None
-        failure = None
-        accepted = False
-        request_id = None
-        response_id = None
-        response_model = None
-        reported_cost = None
-        reasoning_tokens = None
-        cached_input_tokens = None
-
-        def record_headers(headers: httpx.Headers):
-            nonlocal request_id
-            identifier = headers.get("x-request-id") or headers.get("request-id")
-            if identifier and re.fullmatch(r"[A-Za-z0-9_.:-]{4,128}", identifier):
-                request_id = identifier
-
-        def admit():
-            nonlocal reservation
-            if budget is None:
-                if not self._mock_transport:
-                    raise BudgetDenied(INFERENCE_LEDGER_REQUIRED)
-                return
-            output_cap = wire.inference_output_cap(self.config.provider, request)
-            if output_cap is None:
-                raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
-            # Include all serialized request fields, such as the schema and
-            # instructions, plus a margin for provider-side framing.
-            input_estimate = len(json.dumps(request, ensure_ascii=False).encode("utf-8")) + 256
-            reservation = budget.reserve(input_estimate, output_cap)
-
-        def account(payload: dict):
-            nonlocal usage, reported_cost, reasoning_tokens, cached_input_tokens
-            usage = self._record_usage(payload)
-            if budget is not None and reservation is not None:
-                budget.settle(reservation, usage[0], usage[1])
-            reported_cost = wire.usage(self.config.provider, payload)[2]
-            if reported_cost is None:
-                self._unreported_cost = True
-            else:
-                self._reported_cost = (self._reported_cost or 0) + reported_cost
-            reasoning_tokens, cached_input_tokens = wire.usage_details(self.config.provider, payload)
-            if reasoning_tokens is not None:
-                self.metrics.reasoning_tokens = (self.metrics.reasoning_tokens or 0) + reasoning_tokens
-            if cached_input_tokens is not None:
-                self.metrics.provider_cached_input_tokens = (
-                    (self.metrics.provider_cached_input_tokens or 0) + cached_input_tokens
-                )
-        def send():
-            nonlocal sent
-            sent = True
-            self.metrics.requests += 1
-
-        try:
-            try:
-                payload = await _exchange(
-                    self._client, self.config, base, path, deadline,
-                    request=request, record_headers=record_headers, admit=admit, send=send,
-                )
-            except _StreamQuotaExhausted as exc:
-                account(exc.payload)
-                raise
-            identifier = payload.get("model") or payload.get("modelVersion")
-            if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:/-]{2,160}", identifier):
-                response_model = identifier
-            identifier = payload.get("id") or payload.get("responseId")
-            if isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{4,160}", identifier):
-                response_id = identifier
-            account(payload)
-            raw = wire.completion_text(self.config.provider, payload)
-            failure = MODEL_SCHEMA_REJECTED
-            parsed = output_model.model_validate_json(raw)
-            failure = MODEL_POLICY_REJECTED
-            validate(parsed)
-            accepted = True
-            failure = None
-        except _PROVIDER_ERRORS as exc:
-            self.metrics.failures += 1
-            if isinstance(exc, BudgetDenied):
-                failure = str(exc)
-            elif isinstance(exc, httpx.HTTPStatusError):
-                failure = f"Provider returned HTTP {exc.response.status_code}"
-            elif isinstance(exc, _CoolingDown):
-                failure = str(exc)
-            elif isinstance(exc, (TimeoutError, httpx.TimeoutException)):
-                failure = "Provider deadline exceeded"
-            elif isinstance(exc, httpx.HTTPError):
-                failure = "Provider connection failed"
-            elif isinstance(exc, wire.ResponseTooLarge):
-                failure = "Provider response exceeded the byte limit"
-            else:
-                failure = failure or "Provider did not complete the requested response"
-            return None
-        finally:
-            if usage is None and sent:
-                self._unknown_cost = True
-                self._unreported_cost = True
-            elapsed = round((monotonic() - started) * 1000)
-            self.metrics.latency_ms += elapsed
-            input_tokens, output_tokens, cost = usage or (None, None, None)
-            finish(source="live" if accepted else "fallback", latency_ms=elapsed,
-                   input_tokens=input_tokens, output_tokens=output_tokens, estimated_cost_usd=cost,
-                   reported_cost_usd=reported_cost, reasoning_tokens=reasoning_tokens,
-                   provider_cached_input_tokens=cached_input_tokens,
-                   failure=failure if accepted or failure else "Provider call interrupted",
-                   request_id=request_id, response_id=response_id, response_model=response_model)
-
-        if cache_key is not None:
-            with _CACHE_LOCK:
-                _CACHE[cache_key] = raw
-                _CACHE.move_to_end(cache_key)
-                while len(_CACHE) > self.config.cache_size:
-                    _CACHE.popitem(last=False)
-        return parsed
+        return await self._resolve_live(base, path, request, deadline, output_model, validate, finish, cache_key)

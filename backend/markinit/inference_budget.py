@@ -4,10 +4,9 @@ import os
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
-
 
 INFERENCE_PAUSED = "Live inference is paused by MARKINIT_DISABLE_LIVE_INFERENCE"
 INFERENCE_LEDGER_REQUIRED = "Live inference requires a shared SQLite inference budget"
@@ -133,7 +132,7 @@ class InferenceBudget:
         for used, additional, cap, dimension in zip(
             (requests, input_tokens, output_tokens, input_tokens + output_tokens),
             (*request, request[1] + request[2]), limits,
-            ("request", "input token", "output token", "total token"),
+            ("request", "input token", "output token", "total token"), strict=True,
         ):
             if used + additional > cap:
                 raise BudgetDenied(f"Inference {dimension} budget exhausted for this {period}")
@@ -146,7 +145,7 @@ class InferenceBudget:
         limits = self._limits
         request = (1, input_tokens, output_tokens)
         with self._transaction() as conn:
-            day = datetime.now(timezone.utc).date().isoformat()
+            day = datetime.now(UTC).date().isoformat()
             self._check(
                 conn.execute(_TOTALS + " WHERE run_id = ?", (self._run_id,)).fetchone(),
                 (limits.max_requests_per_run, limits.max_input_tokens_per_run, limits.max_output_tokens_per_run,

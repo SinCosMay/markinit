@@ -1,15 +1,15 @@
 """Quantitative regression tests using exclusively synthetic prices and companies."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from math import exp
 
 import pytest
-
 from markinit.contracts import Bar, Company, Forecast, MarketSeries
 from markinit.quant import forecast, portfolio
 
 START = date(2020, 1, 1)
-RETRIEVED = datetime(2026, 1, 1, tzinfo=timezone.utc)
+RETRIEVED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def synthetic_series(symbol: str, closes: list[float]) -> MarketSeries:
@@ -53,7 +53,7 @@ def test_walk_forward_predictions_match_their_prefix_without_future_bars():
     assert sum(bucket.count for bucket in complete.calibration) == complete.validation_count
     assert 0 <= complete.interval[0] <= complete.probability <= complete.interval[1] <= 1
     dates = [point.date for point in complete.validation]
-    assert all((later - earlier).days == horizon for earlier, later in zip(dates, dates[1:]))
+    assert all((later - earlier).days == horizon for earlier, later in pairwise(dates))
 
 
 def test_forecast_handles_missing_and_duplicate_sessions_without_fabricating_estimates():

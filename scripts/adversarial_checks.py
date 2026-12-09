@@ -3,11 +3,10 @@
 
 import argparse
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-
 from evaluate import run
 
 
@@ -22,7 +21,7 @@ def cases(symbol: str, official: dict) -> list[tuple]:
     right = {"text": real, "source_url": source, "published_at": pub}
     link = urlsplit(source)
     fake_host = urlunsplit(link._replace(netloc=f"{link.hostname}.verification.invalid"))
-    future = (datetime.now(timezone.utc) + timedelta(days=22)).isoformat()
+    future = (datetime.now(UTC) + timedelta(days=22)).isoformat()
     fake_claim = local_false_claim(symbol)
     return [
         ("authentic replay control", right, {"verified"}),

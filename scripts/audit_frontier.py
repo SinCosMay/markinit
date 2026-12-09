@@ -8,7 +8,6 @@ from statistics import median
 from urllib.parse import urlsplit
 
 import httpx
-
 from evaluate import run
 
 PANEL = ("bull", "bear", "quant", "skeptic")

@@ -12,7 +12,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r backend/requirements-dev.txt pytest-cov ruff bandit pip-audit
-      - run: python -m ruff check backend scripts tests --select E9,F63,F7,F82
+      - run: python -m ruff check backend scripts tests
       - run: python -m pytest -q --cov=markinit --cov-branch --cov-report=term --cov-report=xml --junitxml=test-results.xml
       - name: Static security analysis
         if: always()

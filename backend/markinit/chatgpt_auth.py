@@ -134,7 +134,7 @@ def _refresh_timestamp(value: object) -> float:
         return float(value)
     if isinstance(value, str):
         try:
-            date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            date = datetime.fromisoformat(value)
             if date.tzinfo is not None:
                 return date.timestamp()
         except (ValueError, OverflowError, OSError):
@@ -545,21 +545,24 @@ class ChatGPTAuth:
 
     async def _request(self, method: str, url: str, form: dict | None = None) -> tuple[int, bytes]:
         try:
-            async with asyncio.timeout(_HTTP_TIMEOUT), httpx.AsyncClient(
-                transport=self._transport, timeout=_HTTP_TIMEOUT, follow_redirects=False, trust_env=False,
-            ) as client:
-                async with client.stream(method, url, data=form, headers={
+            async with (
+                asyncio.timeout(_HTTP_TIMEOUT),
+                httpx.AsyncClient(
+                    transport=self._transport, timeout=_HTTP_TIMEOUT, follow_redirects=False, trust_env=False,
+                ) as client,
+                client.stream(method, url, data=form, headers={
                     "Accept": "application/json", "Accept-Encoding": "identity",
-                }) as response:
-                    if response.status_code >= 500:
-                        return response.status_code, b""
-                    if response.headers.get("content-encoding", "identity").lower() != "identity":
-                        raise ChatGPTAuthError("OpenAI returned an unsupported OAuth response encoding.")
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        if len(body) + len(chunk) > _MAX_BYTES:
-                            raise ChatGPTAuthError("OpenAI returned an oversized OAuth response.")
-                        body.extend(chunk)
-                    return response.status_code, bytes(body)
+                }) as response,
+            ):
+                if response.status_code >= 500:
+                    return response.status_code, b""
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ChatGPTAuthError("OpenAI returned an unsupported OAuth response encoding.")
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > _MAX_BYTES:
+                        raise ChatGPTAuthError("OpenAI returned an oversized OAuth response.")
+                    body.extend(chunk)
+                return response.status_code, bytes(body)
         except (httpx.HTTPError, TimeoutError):
             raise _RequestFailed("OpenAI's ChatGPT OAuth service could not be reached.") from None

@@ -10,9 +10,17 @@ from itertools import combinations
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
-from .claims import Claim, citation_entailment as citation_entailment, compare_claims, extract_claims, normalize_quote
+from .claims import (
+    Claim,
+    citation_entailment,
+    compare_claims,
+    extract_claims,
+    normalize_quote,
+)
 from .connectors import connector_name
 from .contracts import Document, Evidence, EvidenceBatch, Status, utcnow
+
+__all__ = ["assess", "citation_entailment", "recover_publication"]
 
 _MAX_PASSAGE = 4_000
 _CLOCK_SKEW = timedelta(minutes=2)
@@ -240,7 +248,7 @@ def _analyze(item: Evidence) -> _Passage:
     wire = _WIRE.search(item.title + "\n" + item.passage)
     return _Passage(
         exact, text, words,
-        frozenset(zip(words, words[1:], words[2:], words[3:])), extract_claims(item.passage),
+        frozenset(zip(words, words[1:], words[2:], words[3:], strict=False)), extract_claims(item.passage),
         next((match.lower() for match in wire.groups() if match), None) if wire else None,
     )
 
@@ -278,9 +286,7 @@ def _base(item: Evidence) -> Evidence:
     flags = [flag for flag in item.flags if flag not in _DYNAMIC_FLAGS]
     status: Status = "unverified"
     credibility = 0.0
-    if item.status == "withdrawn":
-        status = item.status
-    elif item.status == "hypothetical" and "prompt_injection" not in flags:
+    if item.status == "withdrawn" or item.status == "hypothetical" and "prompt_injection" not in flags:
         status = item.status
     elif _HARD_FLAGS.intersection(flags):
         status = "quarantined"

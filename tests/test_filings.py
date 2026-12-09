@@ -1,22 +1,26 @@
 import asyncio
 import hashlib
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from io import BytesIO
 from xml.sax.saxutils import escape
 
 import httpx
 import pytest
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, TextStringObject
-
 from markinit import connectors, evidence, filings
 from markinit.universe import COMPANIES
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    TextStringObject,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="PDF extraction uses Linux resource limits")
 
-NOW = datetime(2026, 12, 9, 13, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 9, 13, 30, tzinfo=UTC)
 PUBLISHED = NOW - timedelta(days=1)
 COMPANY = COMPANIES["RELIANCE"]
 NSE = "https://nsearchives.nseindia.com/corporate/reliance-results.pdf"

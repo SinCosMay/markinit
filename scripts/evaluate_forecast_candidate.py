@@ -11,8 +11,6 @@ from math import fsum, log, log1p
 from pathlib import Path
 from statistics import fmean
 
-from pydantic import TypeAdapter, ValidationError
-
 from markinit.contracts import MarketSeries
 from markinit.forecast_candidate import (
     EVALUATION_START,
@@ -25,6 +23,7 @@ from markinit.forecast_candidate import (
 )
 from markinit.quant import forecast, validated_prices
 from markinit.universe import BENCHMARK, COMPANIES
+from pydantic import TypeAdapter, ValidationError
 
 RUN_ID = "724ae65d83144c62a636f640594b2ad8"
 SNAPSHOT_SHA256 = "49a66c6e171920469c440a3ede77a5b278d9a94c1f064a2231c7eacf889bab8e"
@@ -80,8 +79,8 @@ def _scores(probabilities: list[float], outcomes: list[bool]) -> dict:
     for probability, outcome in zip(probabilities, outcomes, strict=True):
         bins[min(int(5 * probability), 4)].append((probability, outcome))
     return {
-        "brier": fmean((p - y) ** 2 for p, y in zip(probabilities, outcomes)),
-        "log_loss": -fmean(log(p) if y else log1p(-p) for p, y in zip(clipped, outcomes)),
+        "brier": fmean((p - y) ** 2 for p, y in zip(probabilities, outcomes, strict=True)),
+        "log_loss": -fmean(log(p) if y else log1p(-p) for p, y in zip(clipped, outcomes, strict=True)),
         "mean_probability": fmean(probabilities),
         "observed_rate": fmean(outcomes),
         "calibration": [

@@ -1,6 +1,7 @@
 """Bounded fetches from named providers. Document origin is attested in process."""
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -9,16 +10,16 @@ import os
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from itertools import islice
 from urllib.parse import quote, urlsplit, urlunsplit
-from defusedxml import ElementTree
-from defusedxml.common import DefusedXmlException
 from zoneinfo import ZoneInfo
 
 import httpx
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from pydantic import PrivateAttr
 
 from . import filings
@@ -137,10 +138,8 @@ def _published(value: str) -> datetime | None:
     except (TypeError, ValueError, OverflowError):
         parsed = None
     if parsed is None:
-        try:
+        with contextlib.suppress(ValueError):
             parsed = datetime.fromisoformat(value) if "T" in value or ":" in value else None
-        except ValueError:
-            pass
     if parsed is None:
         for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S"):
             try:
@@ -151,7 +150,7 @@ def _published(value: str) -> datetime | None:
     if parsed is None:
         return None
     try:
-        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=_IST)).astimezone(timezone.utc)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=_IST)).astimezone(UTC)
     except (OverflowError, ValueError):
         return None
 
@@ -287,7 +286,7 @@ async def _nse_company(client: httpx.AsyncClient, company: Company) -> list[Docu
     try:
         rows = json.loads(body)
         if not isinstance(rows, list):
-            raise ValueError("expected a list")
+            raise TypeError("expected a list")
     except (TypeError, ValueError, RecursionError) as exc:
         raise ConnectorUnavailable("invalid announcements response") from exc
     retrieved = utcnow()
@@ -327,7 +326,7 @@ async def _bse(client: httpx.AsyncClient, company: Company) -> list[Document]:
     try:
         rows = json.loads(body)["Table"]
         if not isinstance(rows, list):
-            raise ValueError("expected a table")
+            raise TypeError("expected a table")
     except (KeyError, TypeError, ValueError, RecursionError) as exc:
         raise ConnectorUnavailable("invalid announcements response") from exc
     documents: list[Document] = []

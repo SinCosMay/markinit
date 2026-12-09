@@ -6,13 +6,12 @@ from dataclasses import replace
 
 import httpx
 import pytest
-
 from markinit.inference_budget import (
-    BudgetDenied,
     INFERENCE_LEDGER_REQUIRED,
     INFERENCE_LEDGER_UNAVAILABLE,
     INFERENCE_PAUSED,
     INFERENCE_USAGE_OVERRUN,
+    BudgetDenied,
     InferenceBudget,
     InferenceLimits,
 )
@@ -24,7 +23,7 @@ from markinit.provider import (
     discover_models,
 )
 from markinit.store import Store
-from test_provider import Answer, DATA, INSTRUCTIONS, chat_response, config, validate
+from test_provider import DATA, INSTRUCTIONS, Answer, chat_response, config, validate
 
 
 def _reserve_in_process(path, run_id):

@@ -11,8 +11,27 @@ from typing import Literal
 from pydantic import Field
 
 from .claims import citation_entailment, extract_claims
-from .contracts import Argument, Company, Debate, Evidence, Forecast, GroundedClaim, InferenceTrace, ModelMetrics, Role, RunEvent, Thesis
-from .debate import _MEASUREMENT, _Reply, _admit, _forecast_statement, _stance, deliberate
+from .contracts import (
+    Argument,
+    Company,
+    Debate,
+    Evidence,
+    Forecast,
+    GroundedClaim,
+    InferenceTrace,
+    ModelMetrics,
+    Role,
+    RunEvent,
+    Thesis,
+)
+from .debate import (
+    _MEASUREMENT,
+    _admit,
+    _forecast_statement,
+    _Reply,
+    _stance,
+    deliberate,
+)
 from .inference_budget import InferenceBudget
 from .provider import ProviderConfig, StructuredProvider
 
@@ -203,7 +222,8 @@ async def deliberate_compact(
             ids = _ordered_ids([*anchor, *alternatives], default_ids, registry)[:2]
             response, trace = await call(role, _LENSES[role] + " Make an independent opening.", CompactOpening, {}, ids)
             frame = response or CompactOpening(view="neutral", text="Available evidence leaves the effect uncertain.", facts=ids[:1])
-            item = create(role, 1, _STANCES[frame.view], "Unverified model interpretation: " + frame.text, frame.facts)
+            prefix = "Unverified model interpretation: " if response is not None else "Deterministic analysis: "
+            item = create(role, 1, _STANCES[frame.view], prefix + frame.text, frame.facts)
             await add(item, "analysis", trace)
             return frame, item
 
@@ -225,7 +245,8 @@ async def deliberate_compact(
                 {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}, ids,
             )
             critique = response or CompactChallenge(text="What evidence would change this view?", facts=[], change=None)
-            challenge = create(role, 2, original.stance, "Unverified model objection: " + critique.text,
+            prefix = "Unverified model objection: " if response is not None else "Deterministic objection: "
+            challenge = create(role, 2, original.stance, prefix + critique.text,
                                critique.facts, challenges=[target.id])
             await add(challenge, "challenge", trace)
             revision = critique.change
@@ -276,7 +297,7 @@ async def deliberate_compact(
                 incoming.text, [key for key in incoming.facts if key in shown],
             ])
         finalist_packets.sort(key=lambda item: item[0])
-        objections = sorted({critique.text for _, _, critique in finalists})
+        objections = sorted({item.analysis for item in messages if item.round == 2})
         summary, trace = await call(
             "judge",
             "Weigh evidence quality and unresolved objections. Give neutral English and Hindi assessments "
@@ -323,8 +344,8 @@ async def deliberate_compact(
         thesis=Thesis(
             summary=summary_text, evidence_ids=judge.evidence_ids,
             argument_ids=[*(argument.id for _, argument, _ in finalists), quant.id, judge.id],
-            disagreements=["Unverified model objection: " + item for item in objections],
-            explanation_en=statistic_en + "\nUnverified model interpretation: " + decision.english,
-            explanation_hi=statistic_hi + "\nअसत्यापित मॉडल व्याख्या: " + decision.hindi, mode=mode,
+            disagreements=objections,
+            explanation_en=statistic_en + "\n" + ("Unverified model interpretation: " if summary is not None else "Deterministic interpretation: ") + decision.english,
+            explanation_hi=statistic_hi + "\n" + ("असत्यापित मॉडल व्याख्या: " if summary is not None else "नियम-आधारित व्याख्या: ") + decision.hindi, mode=mode,
         ),
     )

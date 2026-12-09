@@ -3,13 +3,21 @@
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
-import httpx
 
 from .inference_budget import InferenceBudget, live_inference_disabled
 from .provider import StructuredProvider
-from .settings import ConnectionProbe, KeyInput, ModelChoice, ProviderId, Selection, StorageError, TestInput
+from .settings import (
+    ConnectionProbe,
+    KeyInput,
+    ModelChoice,
+    ProviderId,
+    Selection,
+    StorageError,
+    TestInput,
+)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 

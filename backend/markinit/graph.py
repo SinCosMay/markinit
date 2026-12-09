@@ -2,7 +2,16 @@
 
 import hashlib
 
-from .contracts import Debate, Evidence, EvidenceGraph, Forecast, GraphEdge, GraphNode, MarketSeries, Portfolio
+from .contracts import (
+    Debate,
+    Evidence,
+    EvidenceGraph,
+    Forecast,
+    GraphEdge,
+    GraphNode,
+    MarketSeries,
+    Portfolio,
+)
 
 
 def market_node_id(series: MarketSeries) -> str:

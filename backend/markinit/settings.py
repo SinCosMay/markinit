@@ -361,7 +361,7 @@ class ProviderSettings:
                 async with asyncio.timeout(8):
                     self._adc, quota = await asyncio.to_thread(load)
                     return self._adc.token or "", quota
-            except Exception:
+            except Exception:  # noqa: BLE001 - optional credential loading fails closed.
                 return "", ""
 
     async def config(self, provider: ProviderId, model: str = "", effort: str | None = None) -> ProviderConfig | None:

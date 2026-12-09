@@ -12,10 +12,8 @@ import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-
 from markinit import chatgpt_auth
 from markinit.chatgpt_auth import ChatGPTAuth, ChatGPTAuthError
-
 
 ISSUER = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"

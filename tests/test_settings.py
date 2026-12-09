@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from markinit.api import create_app
 from markinit.settings import ProviderSettings
 

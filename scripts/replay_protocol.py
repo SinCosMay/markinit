@@ -14,7 +14,6 @@ from pathlib import Path
 
 import httpx
 import tiktoken
-
 from markinit import debate
 from markinit.contracts import Company, Evidence, Forecast
 from markinit.provider import ProviderConfig, StructuredProvider

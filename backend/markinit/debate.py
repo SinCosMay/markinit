@@ -12,9 +12,27 @@ from typing import Annotated, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field
 
 from .claims import citation_entailment, extract_claims
-from .contracts import Argument, ClaimCheck, Company, Debate, Evidence, Forecast, GroundedClaim, InferenceTrace, ModelMetrics, Role, RunEvent, Thesis
+from .contracts import (
+    Argument,
+    ClaimCheck,
+    Company,
+    Debate,
+    Evidence,
+    Forecast,
+    GroundedClaim,
+    InferenceTrace,
+    ModelMetrics,
+    Role,
+    RunEvent,
+    Thesis,
+)
 from .inference_budget import InferenceBudget
-from .provider import MODEL_POLICY_REJECTED, MODEL_SCHEMA_REJECTED, ProviderConfig, StructuredProvider
+from .provider import (
+    MODEL_POLICY_REJECTED,
+    MODEL_SCHEMA_REJECTED,
+    ProviderConfig,
+    StructuredProvider,
+)
 
 PanelRole = Literal["bull", "bear", "quant", "skeptic"]
 Stance = Literal["bullish", "bearish", "neutral"]
