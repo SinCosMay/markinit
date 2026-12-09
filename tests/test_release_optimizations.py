@@ -33,10 +33,16 @@ def test_yahoo_snapshot_batch_keeps_every_previous_file_on_failure(monkeypatch, 
         ticker = "^NSEI" if symbol == "^NSEI" else symbol + ".NS"
         return DailyFrame(now), {"symbol": ticker, "currency": "INR", "exchangeTimezoneName": "Asia/Kolkata"}
 
-    assert yahoo_snapshots.generate(tmp_path, fetch) == {"changed": True, "session": "2026-12-09", "symbols": 7}
+    generated = yahoo_snapshots.generate(tmp_path, fetch)
+    assert (generated["changed"], generated["session"], generated["symbols"]) == (True, "2026-12-09", 7)
     first = {file.name: file.read_bytes() for file in tmp_path.glob("*.json")}
     assert set(first) == {f"{symbol}.json" for symbol in yahoo_snapshots.SYMBOLS}
-    assert not yahoo_snapshots.generate(tmp_path, fetch)["changed"]
+    repeated = yahoo_snapshots.generate(tmp_path, fetch)
+    assert not repeated["changed"] and repeated["version"] == generated["version"]
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(tmp_path))
+    with TestClient(create_app(str(tmp_path / "fixture.sqlite"))) as client:
+        assert client.get("/api/market/version").json()["version"] == generated["version"]
     sample = json.loads(first["RELIANCE.json"])
     assert len(sample["bars"]) >= 1_000 and sample["price_type"] == "adjusted_close"
     assert sample["bars"][-1]["date"] == "2026-12-09"

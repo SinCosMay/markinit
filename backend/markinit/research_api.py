@@ -16,6 +16,12 @@ from .cloud_runs import run_slot
 from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest
 from .desk import Desk
 from .inference_budget import live_inference_disabled
+from .market_input import (
+    MarketInput,
+    public_market_enabled,
+    public_snapshot_info,
+    snapshot_dir,
+)
 from .universe import COMPANIES
 
 router = APIRouter()
@@ -51,8 +57,17 @@ def row_for(engine: Desk, run_id: str, kind: str | None = None):
         source_id = engine.store.replay_source(run_id)
         if source_id:
             row = engine.store.get(source_id)
+            if engine.store.invalid_graph_members(source_id).intersection(engine.store.used_members(source_id)):
+                raise HTTPException(409, "The recorded analysis needs revalidation.")
     if row is None or (kind and row["kind"] != kind):
         raise HTTPException(404, "Run not found.")
+    result = row["result"] or {}
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1" and not public_market_enabled() and (
+        result.get("market") or (result.get("forecast") or {}).get("probability") is not None
+        or (result.get("previous_forecast") or {}).get("probability") is not None
+        or (result.get("revised_forecast") or {}).get("probability") is not None
+    ):
+        raise HTTPException(410, "This archive relies on an inactive public market feed.")
     return row
 
 @router.get("/api/health")
@@ -72,6 +87,22 @@ def health(request: Request):
 @router.get("/api/companies")
 def companies():
     return list(COMPANIES.values())
+
+
+@router.get("/api/market/version")
+def market_version():
+    return public_snapshot_info()
+
+
+@router.get("/api/market/latest/{symbol}")
+async def latest_market(symbol: str):
+    if (symbol not in COMPANIES or os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1"
+            or not snapshot_dir(public=True)):
+        return None
+    try:
+        return await MarketInput().get(symbol)
+    except (LookupError, OSError, ValueError):
+        return None
 
 @router.get("/api/recorded")
 def recorded(request: Request, symbol: str | None = Query(default=None, pattern=r"^[A-Z0-9]{1,20}$")):
@@ -176,7 +207,7 @@ async def stream(
     after: int = Query(default=0, ge=0, le=10**15),
 ):
     engine = desk(request)
-    row_for(engine, run_id)
+    run_id = row_for(engine, run_id)["id"]
     if request.app.state.active_streams >= 20:
         raise HTTPException(429, "The live stream queue is full. Use the audit timeline until a slot opens.")
     if last_event_id and last_event_id.isascii() and last_event_id.isdigit() and len(last_event_id) <= 15:
@@ -212,7 +243,7 @@ async def stream(
 @router.get("/api/graph/{run_id}")
 def graph(run_id: str, request: Request):
     engine = desk(request)
-    row_for(engine, run_id)
+    run_id = row_for(engine, run_id)["id"]
     result = engine.graph_for(run_id)
     if result is None:
         raise HTTPException(409, "The evidence graph is still being assembled.")
@@ -221,19 +252,21 @@ def graph(run_id: str, request: Request):
 @router.get("/api/audit/{run_id}")
 def audit(run_id: str, request: Request, after: int = Query(default=0, ge=0, le=10**15)):
     engine = desk(request)
-    row_for(engine, run_id)
+    run_id = row_for(engine, run_id)["id"]
     return engine.store.events(run_id, after)
 
 @router.get("/api/revisions/{run_id}")
 def revisions(run_id: str, request: Request):
     engine = desk(request)
-    row_for(engine, run_id)
+    run_id = row_for(engine, run_id)["id"]
     return engine.store.revisions(run_id)
 
 @router.get("/api/graph/{run_id}/market/{node_id}")
 def market_input(run_id: str, node_id: str, request: Request):
     engine = desk(request)
-    row_for(engine, run_id)
+    run_id = row_for(engine, run_id)["id"]
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1" and not public_market_enabled():
+        raise HTTPException(404, "No approved public market feed is configured.")
     series = engine.store.market_input(run_id, node_id)
     if series is None:
         raise HTTPException(404, "No market snapshot for this node.")

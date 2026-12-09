@@ -41,7 +41,7 @@ from .event_forecast import condition_on_policy, repo_change
 from .evidence import assess, recover_publication
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
 from .inference_budget import InferenceBudget, live_inference_disabled
-from .market_input import MarketInput, benchmark_symbol
+from .market_input import MarketInput, benchmark_symbol, public_market_enabled
 from .quant import forecast, portfolio, validated_prices
 from .settings import ProviderSettings
 from .store import Store
@@ -132,6 +132,8 @@ class Desk:
         return series
 
     async def market(self, symbol: str, refresh: bool) -> MarketSeries:
+        if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1" and not public_market_enabled():
+            raise LookupError("No approved public market feed is configured")
         cached = self._market_cache.get(symbol)
         if cached and not refresh and monotonic() - cached[0] < 900:
             return cached[1]

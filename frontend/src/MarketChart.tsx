@@ -151,11 +151,15 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
   )
 }
 
-export default function MarketChart({ market, pending }: { market: MarketSeries | null; pending: boolean }) {
+export default function MarketChart({ market: recorded, pending, symbol }: {
+  market: MarketSeries | null; pending: boolean; symbol?: string
+}) {
   const [range, setRange] = useState<Range>('3M')
   const [showSynthetic, setShowSynthetic] = useState(false)
+  const latestApproved = useResource<MarketSeries | null>(!recorded && symbol ? 'market/latest/' + encodeURIComponent(symbol) : null)
+  const market = recorded ?? latestApproved.data ?? null
   const synthetic = useResource<{ input: 'synthetic'; forecast: Forecast; portfolio: Portfolio }>(
-    showSynthetic && !market ? 'synthetic-demo' : null,
+    showSynthetic && !market && (!symbol || latestApproved.data === null) ? 'synthetic-demo' : null,
   )
   const bars = useMemo(() => (market?.bars ?? []).slice().sort((a, b) => a.date.localeCompare(b.date)), [market])
   const latest = bars.at(-1)
@@ -187,6 +191,7 @@ export default function MarketChart({ market, pending }: { market: MarketSeries 
             Retrieved {timestamp(market.retrieved_at)} · Latest completed observation {date(latest.date)}
             {Math.floor((Date.now() - Date.parse(latest.date)) / 86400000) > 4 ? ' · Stale snapshot' : ' · Recent snapshot'}
           </p>
+          {!recorded && <p className="muted">Latest published snapshot. Recorded forecasts keep their original inputs.</p>}
         </>
       ) : (
         <div className="no-market">
@@ -195,7 +200,7 @@ export default function MarketChart({ market, pending }: { market: MarketSeries 
           {!market && !pending && <div className="muted">
             The planned Yahoo Finance snapshot requires permission for public use. <SourceLink url="https://finance.yahoo.com/" label="Yahoo Finance" />
           </div>}
-          {!market && !pending && <button className="button secondary" type="button" aria-expanded={showSynthetic}
+          {!market && !pending && (!symbol || latestApproved.data === null) && <button className="button secondary" type="button" aria-expanded={showSynthetic}
             onClick={() => setShowSynthetic(value => !value)}> {showSynthetic ? 'Hide synthetic example' : 'View synthetic example'}</button>}
           {showSynthetic && synthetic.error && <p role="status">{synthetic.error}</p>}
           {synthetic.data && <section aria-label="Synthetic price and risk example">

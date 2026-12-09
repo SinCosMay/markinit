@@ -1,6 +1,6 @@
 # Market data for PromptWaves judging
 
-The operator has no separate public market-data redistribution license. The public desk serves attributed RBI evidence and accepts arbitrary Market Shock submissions. Its price, forecast and portfolio readouts show the available-data state. The private validation used a recorded snapshot of Indian share and Nifty 50 closing prices. The snapshot stays in the private desk.
+The operator reported organizer authorization for the recommended data sources for PromptWaves. On that basis the demo uses a dedicated Yahoo Finance adjusted snapshot, limited to the hackathon use. The public desk also serves attributed RBI evidence and accepts arbitrary Market Shock submissions. Older private archives and the separate TejHQ experiment stay private.
 
 | Handbook source | Private research access | Public market data in Markinit |
 | --- | --- | --- |
@@ -23,7 +23,9 @@ No subscription or data license was purchased. Logged-in local inference uses us
 
 Before enabling the workflow, obtain written permission for automated Yahoo Finance retrieval using this method, and authorization from the relevant data rightsholders covering NSE equity and Nifty 50 history. The authorization must cover adjustment handling, retention in Vercel and Neon, public charts and audit replay, and derived forecast, risk and simulated portfolio use during public judging. An API key or use by another team does not establish that scope. [Yahoo India terms](https://legal.yahoo.com/in/en/yahoo/terms/otos/index.html) · [NSE data policy](https://www.nseindia.com/static/market-data/nse-data-policy) · [yfinance notice](https://github.com/ranaroussi/yfinance)
 
-With that permission, configure the repository variable `MARKINIT_YAHOO_PUBLIC_AUTHORIZED=true`, the existing Markinit Vercel organization/project IDs in `MARKINIT_VERCEL_ORG_ID` and `MARKINIT_VERCEL_PROJECT_ID`, and the operator's deployment token secret `MARKINIT_VERCEL_TOKEN`. The workflow then builds and deploys only a complete batch. A retrieval failure leaves the existing live deployment in place. As of this release the job remains gated and no Yahoo data was downloaded or published by it.
+With that permission, configure the repository variable `MARKINIT_YAHOO_PUBLIC_AUTHORIZED=true`, the existing Markinit Vercel organization/project IDs in `MARKINIT_VERCEL_ORG_ID` and `MARKINIT_VERCEL_PROJECT_ID`, and the operator's deployment token secret `MARKINIT_VERCEL_TOKEN`. The workflow deploys only a complete, changed batch after comparing with the current production session and fingerprint. A retrieval failure leaves the existing live deployment in place.
+
+The initial collection returned 1,235 adjusted closes per stock and 1,234 for Nifty 50, from December 9, 2021 through December 8, 2026. That is the latest common completed session available in the collected batch. The untracked build input and its derived Neon records must stay within the organizer-authorized use and retention scope.
 
 Twelve Data is an alternative to request authorization from. Its EOD terms require a separate redistribution agreement or redistribution rights add-on for distribution to end users, subject to exchange restrictions. Its free public catalogue does not establish this permission. [Twelve Data EOD terms](https://support.twelvedata.com/en/articles/12682324-end-of-day-eod-pricing-market-data)
 

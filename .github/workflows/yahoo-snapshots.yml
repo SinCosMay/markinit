@@ -27,12 +27,30 @@ jobs:
       - run: python -m pip install --require-hashes -r backend/requirements.lock
       - run: python -m pip install --require-hashes -r scripts/yahoo-requirements.lock
       - name: Generate approved build inputs
-        run: PYTHONPATH=backend python scripts/yahoo_snapshots.py --authorized --output authorized_market
+        id: snapshots
+        run: |
+          curl --fail --silent --show-error --max-time 20 https://markinit.vercel.app/api/market/version -o "$RUNNER_TEMP/previous-market.json"
+          PYTHONPATH=backend python scripts/yahoo_snapshots.py --authorized --output authorized_market > "$RUNNER_TEMP/next-market.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          old = json.loads((temp / "previous-market.json").read_text())
+          new = json.loads((temp / "next-market.json").read_text())
+          if old and new["session"] < old["session"]:
+              raise SystemExit("Refusing to deploy an older market session.")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print("publish=" + str(not old or new["version"] != old["version"]).lower(), file=output)
+          print(new)
+          PY
       - name: Publish only a successful main-branch refresh
+        if: ${{ steps.snapshots.outputs.publish == 'true' }}
         env:
           VERCEL_TOKEN: ${{ secrets.MARKINIT_VERCEL_TOKEN }}
         run: |
-          test -n "$VERCEL_TOKEN" && test -n "$VERCEL_PROJECT_ID" && test -n "$VERCEL_ORG_ID"
+          : "${VERCEL_TOKEN:?Missing Markinit deployment token}"
+          : "${VERCEL_PROJECT_ID:?Missing Markinit deployment project}"
+          : "${VERCEL_ORG_ID:?Missing Markinit deployment organization}"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
             --env "MARKINIT_RELEASE=$GITHUB_SHA" \
@@ -44,4 +62,6 @@ jobs:
             --env MARKINIT_GEMINI_OUTPUT_USD_PER_MILLION=1.50 \
             --env MARKINIT_INFERENCE_MAX_REQUESTS_PER_DAY=42 \
             --env MARKINIT_INFERENCE_MAX_TOTAL_TOKENS_PER_DAY=30000 \
-            --env MARKINIT_INFERENCE_MAX_OUTPUT_TOKENS_PER_DAY=10000
+            --env MARKINIT_INFERENCE_MAX_OUTPUT_TOKENS_PER_DAY=10000 \
+            --env MARKINIT_INFERENCE_DAILY_MICROUSD=45000 \
+            --env MARKINIT_INFERENCE_MICROUSD_PER_TOKEN_CEILING=1.50

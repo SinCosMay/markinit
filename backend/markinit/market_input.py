@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qsl
@@ -19,6 +20,38 @@ _AUTH_QUERY_KEYS = {
     "key", "api_key", "apikey", "token", "access_token", "signature", "sig", "secret",
     "x_amz_signature", "x_amz_credential", "auth", "password",
 }
+
+
+def snapshot_dir(*, public: bool) -> str | None:
+    directory = os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR" if public else "MARKINIT_MARKET_SNAPSHOT_DIR")
+    if public and directory and not Path(directory).is_absolute():
+        return str(Path(__file__).resolve().parents[2] / directory)
+    return directory
+
+
+def bundle_version(series: dict[str, MarketSeries]) -> str:
+    payload = {symbol: value.model_dump(mode="json", exclude={"retrieved_at"}) for symbol, value in series.items()}
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def public_snapshot_info() -> dict | None:
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1" or not (directory := snapshot_dir(public=True)):
+        return None
+    market = {}
+    try:
+        for symbol in (*COMPANIES, BENCHMARK):
+            series = _load_snapshot(directory, symbol)
+            if not series:
+                return None
+            market[symbol] = series
+    except (OSError, ValueError):
+        return None
+    return {"session": min(max(bar.date for bar in series.bars) for series in market.values()).isoformat(),
+            "version": bundle_version(market), "symbols": len(market)}
+
+
+def public_market_enabled() -> bool:
+    return bool(snapshot_dir(public=True) or os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL"))
 
 
 def _load_snapshot(directory: str, symbol: str) -> MarketSeries | None:
@@ -64,11 +97,8 @@ class MarketInput:
         if symbol not in COMPANIES and symbol not in {BENCHMARK, PRIVATE_PROXY}:
             raise ValueError("Market symbol is outside the supported research universe")
         public = os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1"
-        snapshot_dir = os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR" if public else "MARKINIT_MARKET_SNAPSHOT_DIR")
-        if snapshot_dir:
-            if public and not Path(snapshot_dir).is_absolute():
-                snapshot_dir = str(Path(__file__).resolve().parents[2] / snapshot_dir)
-            series = _load_snapshot(snapshot_dir, symbol)
+        if directory := snapshot_dir(public=public):
+            series = _load_snapshot(directory, symbol)
             if series is not None:
                 return series
         if public and (approved_origin := os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL")):

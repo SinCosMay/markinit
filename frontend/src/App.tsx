@@ -152,7 +152,7 @@ function Overview({ company, research, pending, events, connection, go, openEvid
         </button>
       </div>
       <div className="overview-grid">
-        <MarketChart market={research?.market ?? null} pending={pending} />
+        <MarketChart market={research?.market ?? null} pending={pending} symbol={company?.symbol} />
         <ActivityPanel events={events} pending={pending} connection={connection} open={() => go('audit')} />
       </div>
       <Panel title="Research thesis" detail="Synthesis from the agent debate" action={thesis && <InferenceBadge mode={thesis.mode} />}>

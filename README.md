@@ -4,7 +4,7 @@ Markinit helps you research an Indian stock and see which sources support the an
 
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
 
-The public demo uses Vercel, Neon PostgreSQL, and RBI sources. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. Public price history remains unavailable pending a source cleared for public forecasts and paper portfolios. [Open Markinit](https://markinit.vercel.app) · [Deployment details](docs/VERCEL_DEPLOYMENT.md)
+The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
 
 The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens a completed recorded panel without starting inference. The price-history panel offers a separate fictional example when public market data is unavailable.
 

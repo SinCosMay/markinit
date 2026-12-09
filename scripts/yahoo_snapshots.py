@@ -11,7 +11,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from markinit.contracts import Bar, MarketSeries, utcnow
-from markinit.market_input import _load_snapshot
+from markinit.market_input import _load_snapshot, bundle_version
 from markinit.universe import BENCHMARK, COMPANIES
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -67,8 +67,9 @@ def generate(directory: Path, fetch) -> dict:
         if before and before.bars and session < before.bars[-1].date:
             raise ValueError(f"{symbol}: refusing to replace a newer snapshot")
     contents = {symbol: item.model_dump_json() for symbol, item in series.items()}
+    result = {"session": session.isoformat(), "symbols": len(series), "version": bundle_version(series)}
     if all(previous[symbol] and previous[symbol].bars == item.bars for symbol, item in series.items()):
-        return {"changed": False, "session": session.isoformat(), "symbols": len(series)}
+        return result | {"changed": False}
     # No output changes until every ticker, common session and payload pass.
     with tempfile.TemporaryDirectory(dir=directory) as staging:
         for symbol, payload in contents.items():
@@ -78,14 +79,15 @@ def generate(directory: Path, fetch) -> dict:
         for symbol in contents:
             filename = f"{symbol}.json"
             os.replace(Path(staging) / filename, directory / filename)
-    return {"changed": True, "session": session.isoformat(), "symbols": len(series)}
+    return result | {"changed": True}
 
 
 def fetch_yahoo(symbol):
     import yfinance
 
+    yfinance.config.debug.hide_exceptions = False
     ticker = yfinance.Ticker(BENCHMARK if symbol == BENCHMARK else f"{symbol}.NS")
-    frame = ticker.history(period="5y", interval="1d", auto_adjust=False, actions=True, timeout=15, raise_errors=True)
+    frame = ticker.history(period="5y", interval="1d", auto_adjust=False, actions=True, timeout=15)
     return frame, ticker.history_metadata
 
 
