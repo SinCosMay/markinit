@@ -8,8 +8,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+import psycopg
+
+from .postgres import connection as postgres_connection
+
 INFERENCE_PAUSED = "Live inference is paused by MARKINIT_DISABLE_LIVE_INFERENCE"
-INFERENCE_LEDGER_REQUIRED = "Live inference requires a shared SQLite inference budget"
+INFERENCE_LEDGER_REQUIRED = "Live inference requires a shared inference budget"
 INFERENCE_LEDGER_UNAVAILABLE = "Inference budget ledger is unavailable"
 INFERENCE_USAGE_OVERRUN = "Provider token usage exceeded its inference reservation"
 
@@ -90,7 +94,8 @@ class InferenceBudget:
     def __init__(
         self, database_path: str | Path, limits: InferenceLimits, *, run_id: str | None = None,
     ):
-        self._database = Path(database_path).absolute().as_uri() + "?mode=rw"
+        self._postgres = str(database_path) == "postgres"
+        self._database = None if self._postgres else Path(database_path).absolute().as_uri() + "?mode=rw"
         self._limits = limits
         self._run_id = run_id or uuid4().hex
         self._failure: str | None = None
@@ -116,10 +121,15 @@ class InferenceBudget:
         try:
             # The store initializes the schema. Never recreate a missing ledger
             # during admission, since that would reset the day's accounting.
-            with closing(sqlite3.connect(self._database, uri=True, timeout=0.25)) as conn, conn:
-                conn.execute("BEGIN IMMEDIATE")
-                yield conn
-        except sqlite3.Error:
+            if self._postgres:
+                with postgres_connection(named_rows=False) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+            else:
+                with closing(sqlite3.connect(self._database, uri=True, timeout=0.25)) as conn, conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    yield conn
+        except (sqlite3.Error, psycopg.Error):
             self._failure = INFERENCE_LEDGER_UNAVAILABLE
             raise BudgetDenied(self._failure) from None
 
@@ -158,12 +168,14 @@ class InferenceBudget:
                  limits.max_total_tokens_per_day),
                 request, "UTC day",
             )
+            sql = """INSERT INTO inference_reservations (day, run_id, reserved_input, reserved_output)
+                     VALUES (?, ?, ?, ?)"""
             row = conn.execute(
-                """INSERT INTO inference_reservations (day, run_id, reserved_input, reserved_output)
-                   VALUES (?, ?, ?, ?)""",
+                sql + (" RETURNING id" if self._postgres else ""),
                 (day, self._run_id, input_tokens, output_tokens),
             )
-            return InferenceReservation(row.lastrowid, input_tokens, output_tokens)
+            identifier = row.fetchone()[0] if self._postgres else row.lastrowid
+            return InferenceReservation(identifier, input_tokens, output_tokens)
 
     def settle(
         self, reservation: InferenceReservation, input_tokens: int | None, output_tokens: int | None,

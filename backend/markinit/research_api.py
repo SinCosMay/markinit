@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import os
+from contextlib import nullcontext
 from datetime import datetime
 from time import monotonic
 
@@ -10,6 +11,8 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
+from .cloud_runs import execute as execute_cloud
+from .cloud_runs import run_slot
 from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest, utcnow
 from .desk import Desk
 from .universe import COMPANIES
@@ -74,12 +77,20 @@ async def run_research(data: ResearchRequest, request: Request):
         if (latest and latest["result"]
                 and (utcnow() - datetime.fromisoformat(latest["created_at"])).total_seconds() < 900):
             return {"run_id": latest["id"], "replayed": True}
-    budget(request)
-    run_id = engine.store.create("research", symbol)
-    engine.store.event(run_id, RunEvent(
-        stage="run", actor="desk", state="queued", message=f"Research queued for {symbol}.",
-    ))
-    engine.schedule(run_id, lambda: engine.research(run_id, symbol, data.refresh))
+    cloud = engine.store.postgres
+    with run_slot(request) if cloud else nullcontext():
+        if not cloud:
+            budget(request)
+        run_id = engine.store.create("research", symbol)
+        engine.store.event(run_id, RunEvent(
+            stage="run", actor="desk", state="queued", message=f"Research queued for {symbol}.",
+        ))
+        async def task():
+            await engine.research(run_id, symbol, data.refresh)
+        if cloud:
+            await execute_cloud(engine, run_id, task)
+        else:
+            engine.schedule(run_id, task)
     return {"run_id": run_id, "replayed": False}
 
 @router.get("/api/research/{run_id}")
@@ -93,14 +104,22 @@ async def run_shock(data: ShockInput, request: Request):
     row = row_for(engine, data.baseline_run_id, "research")
     if not row["result"]:
         raise HTTPException(409, "Complete baseline research before submitting a market shock.")
-    budget(request)
-    baseline = CompanyResearch.model_validate(row["result"])
-    shock = ShockRequest.model_validate(data.model_dump(exclude={"baseline_run_id"}))
-    run_id = engine.store.create("shock", baseline.company.symbol, baseline.run_id)
-    engine.store.event(run_id, RunEvent(
-        stage="shock", actor="desk", state="queued", message="Market shock queued for evaluation.",
-    ))
-    engine.schedule(run_id, lambda: engine.shock(run_id, baseline, shock))
+    cloud = engine.store.postgres
+    with run_slot(request) if cloud else nullcontext():
+        if not cloud:
+            budget(request)
+        baseline = CompanyResearch.model_validate(row["result"])
+        shock = ShockRequest.model_validate(data.model_dump(exclude={"baseline_run_id"}))
+        run_id = engine.store.create("shock", baseline.company.symbol, baseline.run_id)
+        engine.store.event(run_id, RunEvent(
+            stage="shock", actor="desk", state="queued", message="Market shock queued for evaluation.",
+        ))
+        async def task():
+            await engine.shock(run_id, baseline, shock)
+        if cloud:
+            await execute_cloud(engine, run_id, task)
+        else:
+            engine.schedule(run_id, task)
     return {"run_id": run_id, "replayed": False}
 
 @router.get("/api/shocks/{run_id}")
@@ -200,6 +219,8 @@ async def withdraw(
     evidence_id: str, data: Withdrawal, request: Request,
     authorization: str | None = Header(default=None),
 ):
+    if desk(request).store.postgres:
+        raise HTTPException(404, "Endpoint unavailable.")
     key = os.getenv("MARKINIT_ADMIN_TOKEN")
     if not key or not authorization or not hmac.compare_digest(
         authorization.encode(), f"Bearer {key}".encode()

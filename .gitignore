@@ -10,3 +10,8 @@ dist/
 .coverage
 data/
 artifacts/
+
+.vercel/
+.env.local
+.env.production.local
+.ruff_cache/

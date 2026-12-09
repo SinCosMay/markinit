@@ -1,0 +1,13 @@
+{
+  "framework": "fastapi",
+  "buildCommand": "npm --prefix frontend ci && npm --prefix frontend run build",
+  "functions": {
+    "app.py": {
+      "maxDuration": 300,
+      "includeFiles": "{backend/markinit/**,frontend/dist/**}"
+    }
+  },
+  "regions": [
+    "sin1"
+  ]
+}

@@ -4,7 +4,7 @@ Markinit is an evidence-driven research desk for Indian equities built during Pr
 
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
 
-**Public demo** · [Open Markinit](https://webcams-association-attacks-fig.trycloudflare.com). The temporary HTTPS deployment runs the frozen V1 UI and API with RBI evidence and deterministic inference; this repository contains the updated local research version. The live-market demonstration uses the private desk because the public demo has no redistribution-licensed price feed.
+**Public demo** · [Open Markinit](https://markinit.vercel.app). The Vercel deployment uses the updated research UI and API with Neon PostgreSQL persistence, RBI evidence and deterministic inference. It does not require the developer's laptop or tunnel. The live-market demonstration uses the private desk because the public demo has no redistribution-licensed price feed.
 
 ## Chosen vertical and problem statement
 
@@ -76,6 +76,14 @@ docker build --build-arg MARKINIT_RELEASE="$(git rev-parse HEAD)" -t markinit .
 docker volume create markinit-data
 docker run --rm -p 127.0.0.1:8000:8000 -e MARKINIT_PUBLIC_DEPLOYMENT=1 -v markinit-data:/data markinit
 ```
+
+### Vercel deployment
+
+Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. A database-backed global writer lease serializes research and shock runs; concurrent submissions can receive a retryable 503. Database-backed rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. No public inference credential or authorized price snapshot is bundled.
+
+The deployed homepage, JavaScript, health and company APIs returned HTTP 200; a TCS research POST returned HTTP 202 and its stored result was subsequently retrieved as complete. The existing SQLite regression suite passed 219 tests after porting. The complete cloud shock path and distributed behavior under concurrent load have not yet been independently validated. See [deployment details](docs/VERCEL_DEPLOYMENT.md).
+
+### Container deployment
 
 Place the container behind an HTTPS reverse proxy. Use one application worker and persistent SQLite storage. The public profile initializes a separate database, disables local credential management and defaults to RBI-only evidence. To serve price history, mount licensed MarketSeries JSON files under `MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR` (one file per ticker, e.g. `RELIANCE.json` and `^NSEI.json`). Use `MARKINIT_PUBLIC_LICENSED_FEEDS=1` only when the deployment is authorized to expose those feed excerpts. A reverse proxy without SSE can still show the audit timeline through polling.
 

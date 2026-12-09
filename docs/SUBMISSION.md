@@ -18,9 +18,9 @@ The Market Shock lab compares a prior run with the result of a newly submitted e
 4. Submit a **Hypothetical move** and expand both portfolio sections. The stress result changes while the recorded positions and baseline forecast stay fixed.
 5. Open Audit & lineage to trace the decision or follow a linked source revision. Open Provider settings to see the local sign-in and per-role setup when running privately.
 
-The frozen V1 public demo and its recording use RBI evidence and deterministic inference; the Round 1 repository contains the updated compact research branch. Use the demo for arbitrary shock submissions, citations, quarantine and audit replay. An authorized local session verified real frontier-model deliberation. Forecast and paper-risk verification used a private snapshot and synthetic tests. Media from the private data session stays private. [Market data access](MARKET_DATA_ACCESS.md) · [Depth evaluation](DEPTH_EVALUATION.md)
+The current Vercel public demo uses the updated compact research implementation, RBI evidence, deterministic inference and persistent PostgreSQL. Earlier recordings show the frozen V1 implementation. Use the demo for arbitrary shock submissions, citations, quarantine and audit replay. An authorized local session verified real frontier-model deliberation. Forecast and paper-risk verification used a private snapshot and synthetic tests. Media from the private data session stays private. [Market data access](MARKET_DATA_ACCESS.md) · [Depth evaluation](DEPTH_EVALUATION.md)
 
-[Public demo](https://webcams-association-attacks-fig.trycloudflare.com) · [Evaluation](EVALUATION.md) · [Architecture](ARCHITECTURE.md) · [PromptWaves on Devfolio](https://promptwaves.devfolio.co/)
+[Public demo](https://markinit.vercel.app) · [Evaluation](EVALUATION.md) · [Architecture](ARCHITECTURE.md) · [PromptWaves on Devfolio](https://promptwaves.devfolio.co/)
 
 ## Submission state
 

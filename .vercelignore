@@ -1,0 +1,16 @@
+.env
+.env.*
+.git
+.vercel
+**/__pycache__
+**/node_modules
+**/.pytest_cache
+tests/
+evaluation/
+scripts/
+docs/
+data/
+artifacts/
+*.sqlite*
+
+.ruff_cache/

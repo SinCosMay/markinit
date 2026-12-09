@@ -71,27 +71,40 @@ def mount_frontend(app: FastAPI, static: Path) -> None:
 
 
 def create_app(db_path: str | None = None, static_path: Path | None = None) -> FastAPI:
-    @asynccontextmanager
-    async def lifespan(app):
+    def initialize(app):
+        if getattr(app.state, "desk", None) is not None:
+            return
         public = os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1"
         filename = "public.sqlite" if public else "markinit.sqlite"
         store = Store(db_path or os.getenv("MARKINIT_DB", str(ROOT / "data" / filename)))
         store.bind_profile("public" if public else "private")
-        store.fail_abandoned()
+        if not store.postgres:
+            store.fail_abandoned()
         app.state.settings = ProviderSettings()
         app.state.desk = Desk(store, app.state.settings)
         app.state.run_limiter = RunLimiter(os.getenv("MARKINIT_TRUSTED_CF_PROXIES", ""))
         app.state.active_streams = 0
+
+    @asynccontextmanager
+    async def lifespan(app):
+        initialize(app)
         try:
             yield
         finally:
             await app.state.desk.close()
+            app.state.desk = None
 
     app = FastAPI(title="Markinit Research Desk", version="1.0", lifespan=lifespan)
     app.include_router(settings_router)
 
     app.add_exception_handler(RequestValidationError, validation_error)
     app.middleware("http")(response_headers)
+
+    if os.getenv("MARKINIT_SERVERLESS") == "1":
+        @app.middleware("http")
+        async def initialize_cloud(request, call_next):
+            initialize(request.app)
+            return await call_next(request)
 
     app.include_router(research_router)
 

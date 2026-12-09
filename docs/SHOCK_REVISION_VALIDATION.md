@@ -1,6 +1,6 @@
 # Shock revision and quality checkpoint
 
-Validated locally on December 10, 2026, after the first Hack2Skill submission. The original submission and public demo have not been changed by this checkpoint.
+Validated locally on December 10, 2026, after the first Hack2Skill submission. At that checkpoint the first submission and original tunnel demo were unchanged. A subsequent Vercel deployment is documented separately.
 
 ## Behavior and safeguards
 
@@ -37,3 +37,5 @@ The initial public repository was an independent source export rather than a for
 - 23:45:34 — `79c1bf8`: Round 1 implementation documentation
 
 These are preserved local Git records, not an independent timestamp attestation. No history was rewritten or backdated to make this record.
+
+Subsequent update: the permanent Vercel deployment is online with PostgreSQL-backed storage and a successful public research smoke test. See [deployment details](VERCEL_DEPLOYMENT.md). Live public inference and licensed prices remain unconfigured.
