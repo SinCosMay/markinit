@@ -63,3 +63,79 @@ def test_notice_recovers_complete_atomic_claim_with_unchanged_connector_boundary
     bad, held = assess([malformed, submitted], []).evidence
     assert held.status == "unverified"
     assert not fact_registry(COMPANIES["TCS"], [bad], structured_only=True)
+
+
+@pytest.mark.parametrize(("source", "claim", "expected"), [
+    (
+        "Infosys Ltd.'s consolidated revenue for the three months ended 30 September 2026 was Rs. 110 crore.",
+        "For Q2 FY2027, Infosys reported consolidated revenue of INR 1.10 billion.",
+        "entailed",
+    ),
+    (
+        "For the financial year ended March 31, 2025, Reliance Industries reported consolidated EBITDA of ₹150 crore.",
+        "Reliance Industries posted INR 1.5 billion in consolidated EBITDA during fiscal year 2025.",
+        "entailed",
+    ),
+    (
+        "For the financial year ended March 31, 2025, Reliance Industries reported consolidated EBITDA of ₹150 crore.",
+        "Reliance Industries reported consolidated EBITDA of INR 1.5 billion for Q4 FY2025.",
+        "insufficient",
+    ),
+    (
+        "Infosys consolidated revenue for the quarter ended 29 September 2026 was INR 110 crore.",
+        "Infosys consolidated revenue for Q2 FY2027 was INR 110 crore.",
+        "insufficient",
+    ),
+    (
+        "Infosys consolidated revenue for the quarter ended 30 September 2026 was INR 110 crore.",
+        "Infosys standalone revenue for Q2 FY2027 was INR 110 crore.",
+        "insufficient",
+    ),
+    (
+        "Infosys consolidated revenue for the quarter ended 30 September 2026 was INR 110 crore.",
+        "Infosys consolidated revenue for Q2 FY2027 was INR 110 million.",
+        "contradicted",
+    ),
+    (
+        "The MPC decided to cut the policy repo rate by 50 basis points to 5.5%, with immediate effect.",
+        "RBI cut the repo rate by 0.5 percentage points.",
+        "entailed",
+    ),
+    (
+        "The Monetary Policy Committee (MPC) decided to keep the policy repo rate unchanged at 5.5 per cent.",
+        "RBI kept the repo rate at 5.50%.",
+        "entailed",
+    ),
+    (
+        "The MPC decided to cut the policy repo rate by 50 basis points to 5.5%, with immediate effect.",
+        "RBI raised the repo rate by 50 bps.",
+        "contradicted",
+    ),
+    (
+        "Infosys has recommended a final dividend of Rs. 20 per equity share for FY2025, subject to approval of shareholders.",
+        "INFY recommended a final dividend of INR 20 for each share for financial year 2025 subject to shareholder approval.",
+        "entailed",
+    ),
+    (
+        "Infosys has recommended a final dividend of Rs. 20 per equity share for FY2025, subject to approval of shareholders.",
+        "INFY declared a final dividend of INR 20 per share for FY2025 subject to shareholder approval.",
+        "insufficient",
+    ),
+    (
+        "Infosys has recommended a final dividend of Rs. 20 per equity share for FY2025, subject to approval of shareholders.",
+        "INFY recommended a final dividend of INR 20 per share for FY2025.",
+        "insufficient",
+    ),
+    (
+        "Infosys has recommended a final dividend of Rs. 20 per equity share for FY2025, subject to approval of shareholders.",
+        "INFY recommended a final dividend of INR 200 per share for FY2025 subject to shareholder approval.",
+        "contradicted",
+    ),
+    (
+        "Infosys has recommended a final dividend of Rs. 20 per equity share for FY2025, subject to approval of shareholders.",
+        "TCS recommended a final dividend of INR 20 per share for FY2025 subject to shareholder approval.",
+        "insufficient",
+    ),
+])
+def test_published_form_projected_into_atomic_scope(source, claim, expected):
+    assert citation_entailment(source, claim) == expected

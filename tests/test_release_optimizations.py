@@ -205,3 +205,28 @@ def test_speech_validates_deepgram_http_status_and_stream(monkeypatch, status, m
             asyncio.run(call)
     else:
         assert asyncio.run(call) == content
+
+
+def test_voice_provider_failure_releases_generation_lease_and_charges_budget(monkeypatch, tmp_path):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_DEEPGRAM_API_KEY", "synthetic-example-key")
+    monkeypatch.setenv("MARKINIT_DEEPGRAM_VERIFIED_LANGUAGES", "en")
+    path = str(tmp_path / "voice.sqlite")
+    with TestClient(create_app(path)) as client:
+        store = Store(path)
+        identifier = archive_run(store)
+        endpoint = f"/api/voice/research/{identifier}/en"
+
+        async def unavailable(*args):
+            raise ValueError("Private provider failure")
+
+        monkeypatch.setattr(voice, "synthesize", unavailable)
+        failed = client.post(endpoint, json={})
+        assert failed.status_code == 502 and "Private" not in failed.text
+        with store.connect() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM voice_leases").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM voice_requests").fetchone()[0] == 1
+            day = conn.execute("SELECT day FROM voice_requests").fetchone()[0]
+            conn.executemany("INSERT INTO voice_requests VALUES (?)", [(day,)] * 11)
+        assert client.post(endpoint, json={}).status_code == 429
+        assert client.post("/api/voice/research/" + ("0" * 32) + "/en", json={}).status_code == 404

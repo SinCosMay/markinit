@@ -162,3 +162,75 @@ def test_snapshot_rejects_path_escape_and_oversized_input(monkeypatch, tmp_path)
     target.write_text((outside / "RELIANCE.json").read_text().replace('"RELIANCE"', '"TCS"'))
     with pytest.raises(ValueError, match="does not match"):
         asyncio.run(MarketInput().get("RELIANCE"))
+
+
+@pytest.mark.parametrize(("status", "mime", "payload", "exception"), [
+    (503, "application/json", b"{}", LookupError),
+    (302, "application/json", b"{}", LookupError),
+    (200, "text/html", b"<html></html>", ValueError),
+    (200, "application/json", b"x" * 1_025, ValueError),
+])
+def test_unhealthy_approved_remote_market_does_not_publish(monkeypatch, status, mime, payload, exception):
+    from markinit import market_input
+
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL", "https://snapshots.example/market")
+    monkeypatch.delenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", raising=False)
+    monkeypatch.setattr(market_input, "MAX_SNAPSHOT_BYTES", 1_024)
+    original = httpx.AsyncClient
+
+    def reply(request):
+        assert request.url.path == "/market/TCS.json"
+        return httpx.Response(status, headers={"content-type": mime, "location": "https://outside.invalid"}, content=payload)
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(reply)))
+    with pytest.raises(exception):
+        asyncio.run(MarketInput().get("TCS"))
+
+
+@pytest.mark.parametrize("origin", [
+    "http://snapshots.example/data", "https://example.invalid/?api_key=example", "https://user@example.invalid",
+])
+def test_remote_market_rejects_an_unsafe_origin_before_request(monkeypatch, origin):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL", origin)
+    monkeypatch.delenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", raising=False)
+    with pytest.raises(ValueError, match="without credentials or query"):
+        asyncio.run(MarketInput().get("TCS"))
+
+
+def test_private_market_connector_normalizes_observations_and_does_not_affect_public_benchmark(monkeypatch):
+    monkeypatch.setenv("MARKINIT_MARKET_MODE", "tejhq-private")
+    monkeypatch.delenv("MARKINIT_MARKET_SNAPSHOT_DIR", raising=False)
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "0")
+    original = httpx.AsyncClient
+
+    def reply(request):
+        assert request.url.host == "api.tejhq.dev" and request.url.path.endswith("/NIFTYBEES")
+        assert len(request.url.params) == 2
+        return httpx.Response(200, json={"data": [
+            {"date": "2024-09-16", "close": 120, "volume": 125},
+            {"date": "2024-09-15", "close": 118},
+        ]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(reply)))
+    key = benchmark_symbol()
+    prices = asyncio.run(MarketInput().get(key))
+    assert key == "NIFTYBEES" and prices.symbol == key and prices.price_type == "close"
+    assert [bar.close for bar in prices.bars] == [118, 120]
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    assert benchmark_symbol() == BENCHMARK
+
+
+def test_api_rejects_bad_body_lengths_and_keeps_errors_private(tmp_path):
+    with TestClient(create_app(str(tmp_path / "isolated.sqlite"))) as app:
+        for body, length, code in (
+            (b"x", "bad", 400), (b"", "0", 411), (b"x", "110001", 413),
+        ):
+            result = app.post("/api/research", content=body, headers={"content-length": length})
+            assert result.status_code == code
+            assert result.headers["x-content-type-options"] == "nosniff"
+        assert app.post("/api/research", json={"symbol": {"sensitive-fixture": "never echo"}}).status_code == 422
+        result = app.post("/api/research", json={"symbol": {"sensitive-fixture": "never echo"}})
+        assert "sensitive-fixture" not in result.text
+        assert app.get("/api/nonexistent").status_code == 404

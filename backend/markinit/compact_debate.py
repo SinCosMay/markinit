@@ -61,12 +61,12 @@ _STANCES = {"up": "bullish", "neutral": "neutral", "down": "bearish"}
 
 class CompactOpening(_Reply):
     view: Stance
-    text: str = Field(min_length=1, max_length=230)
+    text: str = Field(min_length=1, max_length=300)
     facts: list[str] = Field(max_length=2)
 
 
 class CompactChallenge(_Reply):
-    text: str = Field(min_length=1, max_length=185)
+    text: str = Field(min_length=1, max_length=300)
     facts: list[str] = Field(max_length=2)
     change: CompactOpening | None
 
@@ -74,7 +74,7 @@ class CompactChallenge(_Reply):
 class CompactJudgment(_Reply):
     view: Stance
     english: str = Field(min_length=1, max_length=300)
-    hindi: str = Field(min_length=1, max_length=300)
+    hindi: str = Field(min_length=1, max_length=450)
     facts: list[str] = Field(max_length=3)
 
 

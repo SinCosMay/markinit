@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -27,9 +28,9 @@ _METRIC = r"(?P<metric>revenue(?: from operations)?|turnover|sales|net profit(?:
 _BASIS = r"(?P<basis>consolidated|standalone)"
 _STATISTIC = rf"{_BASIS} {_METRIC}"
 _DAY = r"(?:20\d\d-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)? [a-z]{3,9} 20\d\d|[a-z]{3,9} \d{1,2},? 20\d\d)"
-_FISCAL = r"(?:fy|financial year)\s*(?:20\d\d|\d\d)(?:[-–](?:20)?\d\d)?"
+_FISCAL = r"(?:fy[- ]?|fiscal year |financial year )\s*(?:20\d\d|\d\d)(?:[-–](?:20)?\d\d)?"
 _PERIOD = (rf"(?P<period>q[1-4](?: of)? {_FISCAL}|(?:the )?(?:first|second|third|fourth) quarter of {_FISCAL}|"
-           rf"{_FISCAL}|(?:the )?(?:quarter|year) end(?:ed|ing) {_DAY})")
+           rf"{_FISCAL}|(?:the )?(?:(?:financial )?year|quarter|three months) end(?:ed|ing) {_DAY})")
 _NUMBER = r"(?P<number>[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d+)?)"
 _SCALE = r"(?P<unit>crores?|lakhs?|millions?|billions?|thousands?)"
 _INR = rf"(?P<amount>(?:(?:inr|rs\.?|₹)\s*)?{_NUMBER}(?:\s*{_SCALE})?(?:\s+(?:indian )?rupees)?)"
@@ -41,6 +42,8 @@ _METRICS = tuple(re.compile(pattern) for pattern in (
     rf"{_INR} in {_BASIS} {_PERIOD} {_METRIC} was (?:reported|recorded|posted) by {_ISSUER}",
     rf"for {_PERIOD}, {_ISSUER} (?:reported|recorded|posted) {_STATISTIC} (?:of|at) {_INR}",
     rf"{_ISSUER} (?:reported|posted|recorded) {_METRIC} of {_INR} on a {_BASIS} basis (?:for|during) {_PERIOD}",
+    rf"{_ISSUER} (?:reported|posted|recorded) {_INR} (?:in|of) {_STATISTIC} (?:for|during) {_PERIOD}",
+    rf"for {_PERIOD}, {_ISSUER}(?:['’]s)? {_STATISTIC} (?:was|stood at|came in at) {_INR}",
 ))
 _MOVE = r"(?P<direction>rose|grew|increased|expanded|declined|fell|decreased|dropped)"
 _CHANGE = r"(?P<changeunit>%|per cent|percent|percentage points|basis points|bps)"
@@ -58,9 +61,15 @@ _CONFIRMATION = re.compile(
     rf"{_ISSUER} (?P<verb>confirmed|denied) that (?P<object>[\w][\w .,&%'₹()/\-]{{2,300}})", re.IGNORECASE,
 )
 _BOARD = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
-    rf"{_ISSUER}(?:['’]s)? board(?: of directors)? (?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
-    rf"(?:the )?board(?: of directors)? of {_ISSUER} (?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
+    rf"{_ISSUER}(?:['’]s)? board(?: of directors)? (?:has )?(?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
+    rf"(?:the )?board(?: of directors)? of {_ISSUER} (?:has )?(?P<action>approved|rejected|recommended) (?P<subject_matter>[^.!?;]{{3,240}})",
 ))
+_DIVIDEND = re.compile(
+    rf"{_ISSUER}(?:['’]s (?:board(?: of directors)?))? (?:has )?(?P<action>recommended|declared) "
+    rf"(?:a |an )?(?P<class>final|interim) dividend of {_INR} (?:per|for each) (?:equity )?share "
+    rf"(?:for|in) {_PERIOD}(?:,? (?P<condition>subject to (?:the )?(?:approval of (?:the )?shareholders|"
+    r"shareholder approval|approval at the annual general meeting)))?",
+)
 _EVENT = re.compile(
     rf"{_ISSUER} (?:has )?(?P<negation>did not )?"
     r"(?P<verb>approved|authorized|authorised|approve|authorize|authorise|rejected|reject|"
@@ -87,9 +96,15 @@ _POLICY_DELTA = re.compile(
 # Closed form used for the RBI's resolution sentence. Capture both the signed
 # change and the new level. A valid citation may entail either projection.
 _RBI_MOVE = (
-    r"the mpc voted(?: unanimously)? to (?P<action>increase|raise|reduce|cut) the (?:policy )?repo rate"
+    r"the (?:monetary policy committee \(mpc\)|mpc) (?:voted(?: unanimously)?|decided) to (?P<action>increase|raise|reduce|cut) the (?:policy )?repo rate"
     r"(?: under the liquidity adjustment facility \(laf\))? by (?P<delta>\d{1,3}(?:\.\d+)?) "
-    r"(?:bps|basis points) to (?P<level>\d{1,2}(?:\.\d+)?) (?:per cent|percent|%)"
+    r"(?:bps|basis points)(?: \(bps\))? to (?P<level>\d{1,2}(?:\.\d+)?)\s*(?:per cent|percent|%)"
+    r"(?:,? with immediate effect)?"
+)
+_RBI_HOLD = re.compile(
+    rf"the (?:monetary policy committee \(mpc\)|mpc) (?:decided|voted(?: unanimously)?) to keep the "
+    rf"(?:policy repo rate|repo rate)(?: under the liquidity adjustment facility \(laf\))? unchanged at "
+    rf"{_NUMBER}\s*(?:%|percent|per cent)",
 )
 RBI_DECISION_SENTENCE = re.compile(r"\b" + _RBI_MOVE + r"\.", re.IGNORECASE)
 _DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
@@ -135,7 +150,8 @@ def normalize_quote(value: str) -> str:
 
 
 def _issuer(value: str) -> str:
-    normalized = re.sub(r" (?:limited|ltd\.?)$", "", value.casefold()).removesuffix("'s").removesuffix("’s")
+    plain = value.casefold().removesuffix("'s").removesuffix("’s")
+    normalized = re.sub(r" (?:limited|ltd\.?)$", "", plain)
     company = COMPANIES.get(normalized.upper())
     return company.name.casefold() if company else normalized
 
@@ -159,7 +175,10 @@ def _date(value: str) -> str | None:
         return None
 
 
-def _period(value: str) -> str | None:
+_MARCH_YEAR_END = frozenset({"tata consultancy services", "infosys", "reliance industries", "bharti airtel"})
+
+
+def _period(value: str, issuer: str) -> str | None:
     value = value.removeprefix("the ")
     if fiscal := re.search(_FISCAL, value):
         year = re.search(r"\d.*", fiscal.group()).group()
@@ -177,7 +196,16 @@ def _period(value: str) -> str | None:
         value = value.replace(f"{word} quarter fy", f"q{index} fy")
     if match := _DATES.search(value):
         normalized = _date(match.group())
-        return f"{value.split()[0]} ended {normalized}" if normalized else None
+        if not normalized:
+            return None
+        ending = date.fromisoformat(normalized)
+        period_type = "year" if "year" in value else "quarter"
+        if issuer in _MARCH_YEAR_END and ending.day == monthrange(ending.year, ending.month)[1]:
+            if period_type == "year" and ending.month == 3:
+                return f"fy{ending.year}"
+            if period_type == "quarter" and ending.month in {3, 6, 9, 12}:
+                return f"q{(ending.month // 3 - 2) % 4 + 1} fy{ending.year + (ending.month != 3)}"
+        return f"{period_type} ended {normalized}"
     return value
 
 
@@ -192,7 +220,18 @@ def _decimal(value: str) -> Decimal | None:
     return Decimal(number) if len(number) <= 20 else None
 
 
+def _rupees(fields: dict) -> Decimal | None:
+    if not re.search(r"^(?:inr|rs\.?\s*\d|₹)|rupees$", fields["amount"]):
+        return None
+    amount, unit = _decimal(fields["number"]), fields["unit"]
+    return amount * _SCALE_VALUES[unit.removesuffix("s") if unit else None] if amount is not None else None
+
+
 def _parse_policy(text: str) -> tuple[tuple[str, ...], Decimal] | None:
+    if unchanged := _RBI_HOLD.fullmatch(text):
+        amount = _decimal(unchanged["number"])
+        if amount is not None and amount >= 0:
+            return (("policy-rate", "rbi", "repo rate", "retained", ""), amount)
     if movement := _POLICY_DELTA.fullmatch(text):
         p = movement.groupdict()
         amount = _decimal(p["number"])
@@ -224,7 +263,8 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
             p = metric.groupdict()
             if not re.search(r"^(?:inr|rs\.?\s*\d|₹)|\brupees$", p["amount"]):
                 return None
-            amount, period = _decimal(p["number"]), _period(p["period"])
+            issuer = _issuer(p["subject"])
+            amount, period = _decimal(p["number"]), _period(p["period"], issuer)
             if amount is None or period is None:
                 return None
             return (("level", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period),
@@ -232,7 +272,8 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
     for pattern in _DIRECTIONS:
         if change := pattern.fullmatch(lower):
             p = change.groupdict()
-            amount, period = _decimal(p["number"]), _period(p["period"])
+            issuer = _issuer(p["subject"])
+            amount, period = _decimal(p["number"]), _period(p["period"], issuer)
             if amount is None or amount < 0 or period is None:
                 return None
             unit = p["changeunit"]
@@ -244,10 +285,20 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
             comparison = "yoy" if comparison.startswith("year") or comparison == "yoy" else "qoq"
             if p["direction"] in {"declined", "fell", "decreased", "dropped"}:
                 amount = -amount
-            return (("change", _issuer(p["subject"]), p["basis"], _NOUNS.get(p["metric"], p["metric"]), period,
+            return (("change", issuer, p["basis"], _NOUNS.get(p["metric"], p["metric"]), period,
                      comparison, unit), amount)
     if policy := _parse_policy(lower):
         return policy
+    if dividend := _DIVIDEND.fullmatch(lower):
+        p = dividend.groupdict()
+        issuer = _issuer(p["subject"])
+        amount, period = _rupees(p), _period(p["period"], issuer)
+        if amount is None or amount <= 0 or period is None or p["unit"]:
+            return None
+        condition = p["condition"] or ""
+        if condition and "annual general meeting" not in condition:
+            condition = "subject to shareholder approval"
+        return (("dividend-inr-per-share", issuer, p["action"], p["class"], period, condition), amount)
     for pattern in _BOARD:
         if board := pattern.fullmatch(text):
             action = board["action"].lower()

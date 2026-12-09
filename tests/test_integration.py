@@ -304,3 +304,48 @@ def test_text_only_verified_event_updates_focus_without_unrelated_market_data(mo
             and edge["relation"] == "allocation input"
             for edge in graph["edges"]
         )
+
+
+def test_verified_rbi_market_observation_has_retrievable_inputs_and_is_withdrawn(monkeypatch, tmp_path):
+    date_before = PUBLISHED.date() - timedelta(days=1)
+    event_day = PUBLISHED.date()
+    text = "the MPC voted to increase the policy repo rate by 50 basis points to 6 per cent."
+    submitted = "RBI raised the repo rate by 50 basis points."
+
+    async def documents(company):
+        return [connectors._attest(
+            "rbi-policy", source_url=SOURCE, title="Synthetic RBI decision fixture", text=text,
+            kind="regulator", publisher="Reserve Bank of India",
+            published_at=PUBLISHED, retrieved_at=RETRIEVED,
+        )], []
+
+    async def markets(symbol):
+        original = series(symbol)
+        move = 101 if symbol == BENCHMARK else 103
+        return original.model_copy(update={
+            "bars": [*original.bars, Bar(date=date_before, close=100), Bar(date=event_day, close=move)],
+        })
+
+    monkeypatch.setenv("MARKINIT_ADMIN_TOKEN", "test-operator-token")
+    with prepare(monkeypatch, tmp_path, docs=documents, markets=markets) as client:
+        baseline_id = client.post("/api/research", json={"symbol": "TCS"}).raise_for_status().json()["run_id"]
+        await_run(client, "research", baseline_id)
+        compared = shock(client, baseline_id, title="RBI decision test", text=submitted, source_url=SOURCE)
+        assert compared["status"] == "verified"
+        assert compared["event_conditioned_forecast"] is None
+        assert compared["previous_forecast"] == compared["revised_forecast"]
+        marker = compared["policy_market_observation"]
+        assert marker["next_close"] == event_day.isoformat()
+        assert round(marker["relative_return_pp"], 4) == 2.0
+        run_id = compared["id"]
+        graph = client.get(f"/api/graph/{run_id}").raise_for_status().json()
+        inputs = [edge["source"] for edge in graph["edges"] if edge["relation"] == "observed closing inputs"]
+        assert len(inputs) == 2
+        for node in inputs:
+            assert client.get(f"/api/graph/{run_id}/market/{node}").raise_for_status().json()["bars"]
+        removed = client.post(f"/api/evidence/{marker['evidence_id']}/withdraw",
+                              headers={"Authorization": "Bearer test-operator-token"},
+                              json={"reason": "The original publisher withdrew the notice."})
+        assert removed.status_code == 200
+        current = client.get(f"/api/shocks/{run_id}").raise_for_status().json()["result"]
+        assert current["status"] == "withdrawn" and current["policy_market_observation"] is None

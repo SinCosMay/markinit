@@ -113,6 +113,8 @@ def test_policy_observation_requires_independent_verification_and_nearby_aligned
     assert observe_policy_window(stock, benchmark.model_copy(update={"price_type": "close"}), decision) is None
     assert observe_policy_window(stock, benchmark.model_copy(update={"bars": benchmark.bars[:1]}), decision) is None
     assert observe_policy_window(stock, benchmark, policy(day - timedelta(days=2))) is None
+    after_close = decision.model_copy(update={"published_at": decision.published_at + timedelta(hours=12)})
+    assert observe_policy_window(stock, benchmark, after_close) is None
     distant = day + timedelta(days=7)
     def large_gap(series):
         return series.model_copy(update={"bars": [series.bars[0], Bar(date=distant, close=100)]})

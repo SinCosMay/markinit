@@ -1,7 +1,7 @@
 """Conservative pre-close conditioning on comparable RBI policy decisions."""
 
 from bisect import bisect_left
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from hashlib import sha256
 from math import sqrt
 from statistics import mean, stdev
@@ -48,7 +48,9 @@ def observe_policy_window(
     prices, _ = validated_prices(stock)
     reference, _ = validated_prices(benchmark)
     common = sorted(prices.keys() & reference.keys())
-    index = bisect_left(common, event_day)
+    published = decision.published_at.astimezone(_IST)
+    first_possible_close = event_day + timedelta(days=published.time() >= time(15, 30))
+    index = bisect_left(common, first_possible_close)
     if index == 0 or index == len(common):
         return None
     previous, next_close = common[index - 1:index + 1]
