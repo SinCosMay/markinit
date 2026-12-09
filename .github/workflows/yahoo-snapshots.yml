@@ -1,0 +1,47 @@
+name: Authorized daily market snapshots
+on:
+  schedule:
+    - cron: '0 12 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: markinit-production-snapshots
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    if: ${{ vars.MARKINIT_YAHOO_PUBLIC_AUTHORIZED == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      VERCEL_ORG_ID: ${{ vars.MARKINIT_VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.MARKINIT_VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install --require-hashes -r backend/requirements.lock
+      - run: python -m pip install --require-hashes -r scripts/yahoo-requirements.lock
+      - name: Generate approved build inputs
+        run: PYTHONPATH=backend python scripts/yahoo_snapshots.py --authorized --output authorized_market
+      - name: Publish only a successful main-branch refresh
+        env:
+          VERCEL_TOKEN: ${{ secrets.MARKINIT_VERCEL_TOKEN }}
+        run: |
+          test -n "$VERCEL_TOKEN" && test -n "$VERCEL_PROJECT_ID" && test -n "$VERCEL_ORG_ID"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
+            --env "MARKINIT_RELEASE=$GITHUB_SHA" \
+            --env MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR=authorized_market \
+            --env MARKINIT_DEFAULT_PROVIDER=gemini --env MARKINIT_GEMINI_MODEL=gemini-3.1-flash-lite \
+            --env MARKINIT_DEFAULT_REASONING_EFFORT=minimal --env MARKINIT_PUBLIC_MACRO_DEBATE=1 \
+            --env MARKINIT_RBI_POLICY_RESOLUTIONS=1 --env MARKINIT_MODEL_TIMEOUT_SECONDS=12 \
+            --env MARKINIT_DEBATE_TIMEOUT_SECONDS=35 --env MARKINIT_GEMINI_INPUT_USD_PER_MILLION=0.25 \
+            --env MARKINIT_GEMINI_OUTPUT_USD_PER_MILLION=1.50 \
+            --env MARKINIT_INFERENCE_MAX_REQUESTS_PER_DAY=42 \
+            --env MARKINIT_INFERENCE_MAX_TOTAL_TOKENS_PER_DAY=30000 \
+            --env MARKINIT_INFERENCE_MAX_OUTPUT_TOKENS_PER_DAY=10000

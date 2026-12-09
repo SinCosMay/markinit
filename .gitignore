@@ -10,6 +10,7 @@ dist/
 .coverage
 data/
 artifacts/
+/authorized_market/
 
 .vercel/
 .env.local

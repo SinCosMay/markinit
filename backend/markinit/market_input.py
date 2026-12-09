@@ -66,6 +66,8 @@ class MarketInput:
         public = os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1"
         snapshot_dir = os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR" if public else "MARKINIT_MARKET_SNAPSHOT_DIR")
         if snapshot_dir:
+            if public and not Path(snapshot_dir).is_absolute():
+                snapshot_dir = str(Path(__file__).resolve().parents[2] / snapshot_dir)
             series = _load_snapshot(snapshot_dir, symbol)
             if series is not None:
                 return series
