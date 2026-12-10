@@ -28,7 +28,7 @@ function useCanvasWidth() {
 function PriceCanvas({ bars }: { bars: Bar[] }) {
   const { canvas, width } = useCanvasWidth()
   const [active, setActive] = useState<number | null>(null)
-  const height = 244
+  const height = width > 500 ? 240 : 185
   const first = Date.parse(bars[0].date)
   const last = Date.parse(bars[bars.length - 1].date)
   const span = Math.max(last - first, day)
@@ -60,12 +60,12 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
     for (let tick = 0; tick <= 4; tick++) {
       const value = lower + tick / 4 * (upper - lower)
       const line = Math.round(y(value)) + 0.5
-      context.strokeStyle = '#e7ebe4'
+      context.strokeStyle = '#34373f'
       context.beginPath()
       context.moveTo(margins.left, line)
       context.lineTo(right, line)
       context.stroke()
-      context.fillStyle = '#647168'
+      context.fillStyle = '#a9aeb9'
       context.fillText(number(value), right + 10, line)
     }
 
@@ -89,15 +89,12 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
       context.lineTo(barX(bars[bars.length - 1]), bottom)
       context.lineTo(barX(bars[0]), bottom)
       context.closePath()
-      const gradient = context.createLinearGradient(0, margins.top, 0, bottom)
-      gradient.addColorStop(0, 'rgba(89, 163, 117, .22)')
-      gradient.addColorStop(1, 'rgba(89, 163, 117, .015)')
-      context.fillStyle = gradient
+      context.fillStyle = 'rgba(167, 217, 192, .08)'
       context.fill()
       trace()
       context.lineWidth = 2
       context.lineJoin = 'round'
-      context.strokeStyle = '#2b7956'
+      context.strokeStyle = '#a7d9c0'
       context.stroke()
     }
 
@@ -106,7 +103,7 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
       context.beginPath()
       context.setLineDash([4, 4])
       context.lineWidth = 1
-      context.strokeStyle = '#728478'
+      context.strokeStyle = '#818d88'
       context.moveTo(barX(selected), margins.top)
       context.lineTo(barX(selected), bottom)
       context.stroke()
@@ -114,7 +111,7 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
     }
     context.beginPath()
     context.arc(barX(highlighted), y(highlighted.close), 4, 0, 2 * Math.PI)
-    context.fillStyle = '#266d4f'
+    context.fillStyle = '#a7d9c0'
     context.fill()
   }, [bars, canvas, first, height, last, selected, span, width])
 
@@ -172,7 +169,7 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
   const move = latest && visible.length > 1 ? (latest.close / visible[0].close - 1) * 100 : null
 
   return (
-    <Panel title="Price history" detail={market ? market.symbol + ' · Market closing prices' : 'Market closing prices'} className="market-panel"
+    <Panel title="Price history" detail={market ? market.symbol + ' · Completed trading sessions' : undefined} className="market-panel"
       action={latest && <div className="segments" aria-label="Price history range">
         {ranges.map((item) => <button key={item} type="button" aria-pressed={range === item} onClick={() => setRange(item)}>{item}</button>)}
       </div>}
@@ -189,8 +186,8 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
             <SourceLink url={market.source_url} label={sourceLabel} />
           </div>
           <p className="market-retrieved muted">
-            Retrieved {timestamp(market.retrieved_at)} · Latest completed observation {date(latest.date)}
-            {Math.floor((Date.now() - Date.parse(latest.date)) / 86400000) > 4 ? ' · Stale snapshot' : ' · Recent snapshot'}
+            {Math.floor((Date.now() - Date.parse(latest.date)) / day) > 4 ? 'Stale snapshot' : 'Recent snapshot'}
+            {' · Retrieved '}{timestamp(market.retrieved_at)}
           </p>
           {!!market.incomplete_sessions?.length && <p className="muted">
             The source returned a row without a usable close for {market.incomplete_sessions.map(date).join(', ')}.

@@ -110,7 +110,9 @@ export function RefList({ ids, open, empty = 'No evidence citations' }: {
   if (!ids.length) return <span className="muted">{empty}</span>
   return (
     <div className="ref-list">
-      {ids.map((id) => <button className="ref" key={id} type="button" onClick={() => open(id)} title={id}>{id}</button>)}
+      {ids.map((id) => <button className="ref" key={id} type="button" onClick={() => open(id)} title={id}>
+        {id.length > 28 ? id.slice(0, 17) + '…' + id.slice(-6) : id}
+      </button>)}
     </div>
   )
 }

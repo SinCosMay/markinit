@@ -152,7 +152,7 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
 }
 
 function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
-  const labels = { live: 'Live model response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
+  const labels = { live: 'Provider response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
   const identity = [trace.provider, trace.model].filter(Boolean).join(' · ')
   const usage = !compact && trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
@@ -269,9 +269,11 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
                   {trace && <InferenceDetail trace={trace} />}
                   <p>{item.analysis}</p>
                   {!!item.claims?.length && <div className="ref-block"><h4>Evidence-backed statements</h4>
-                    {item.claims.map((claim) => <p key={claim.id}>{claim.statement}{' '}
-                      <button type="button" className="text-button" onClick={() => openEvidence(claim.evidence_id)}>View source</button>
-                    </p>)}
+                    {item.claims.map((claim) => <details className="claim-detail" key={claim.id}>
+                      <summary>{claim.statement}</summary>
+                      {claim.quote !== claim.statement && <blockquote>{claim.quote}</blockquote>}
+                      <button type="button" className="text-button" onClick={() => openEvidence(claim.evidence_id)}>Inspect source and verification</button>
+                    </details>)}
                   </div>}
                   <RefList ids={item.evidence_ids} open={openEvidence} />
                   {item.challenges.length > 0 && <div className="ref-block"><h4>Challenges</h4><RefList ids={item.challenges} open={showArgument} /></div>}
@@ -297,7 +299,7 @@ export function ActivityPanel({ events, pending, connection, open }: {
     <Panel title="Run activity" detail={pending && connection === 'reconnecting' ? 'Reconnecting to run events' : 'Research and verification events'}
       action={pending && <Badge value={connection === 'live' ? 'live' : 'running'} />}>
       {events.length ? <EventList events={events.slice(-5).reverse()} compact /> : (
-        <Empty icon={Activity} title={pending ? 'Waiting for events' : 'No research activity'} detail="The event stream records what each stage returns." />
+        <Empty icon={Activity} title={pending ? 'Waiting for events' : 'No research activity'} detail="Research activity appears when events are available." />
       )}
       {events.length > 0 && <button className="text-button panel-link" type="button" onClick={open}>View audit trail <span aria-hidden="true">↗</span></button>}
     </Panel>
