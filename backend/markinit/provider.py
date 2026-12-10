@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError
 
 from . import provider_transport as wire
 from .contracts import InferenceTrace, ModelMetrics
+from .free_inference import approved_project, free_only
 from .inference_budget import (
     INFERENCE_LEDGER_REQUIRED,
     INFERENCE_PAUSED,
@@ -102,6 +103,7 @@ class ProviderConfig:
     quota_project: str | None = None
     rate_key: str | None = field(default=None, repr=False)
     project_limits: tuple[int, int, int] | None = None
+    model_limits: tuple[int, int, int] | None = None
     fallback: "ProviderConfig | None" = field(default=None, repr=False)
 
     @classmethod
@@ -570,6 +572,12 @@ class StructuredProvider:
         if live_inference_disabled():
             finish(failure=INFERENCE_PAUSED)
             return None
+
+        if free_only():
+            account = approved_project(self.config.provider, self.config.api_key)
+            if not account or self.config.model not in account.model_limits:
+                finish(failure="Model has no verified Free plan configuration")
+                return None
 
         deadline = min(monotonic() + self.config.timeout_seconds, self._deadline)
         try:

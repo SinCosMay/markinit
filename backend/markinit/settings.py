@@ -18,6 +18,7 @@ except ImportError:  # Local persistence requires POSIX filesystem permissions a
     fcntl = None
 
 from .contracts import Contract
+from .free_inference import approved_project, free_only
 from .provider import ProviderConfig
 
 ProviderId = Literal["openai", "chatgpt", "anthropic", "gemini", "gemini-adc", "openrouter", "compatible"]
@@ -375,6 +376,12 @@ class ProviderSettings:
         if not key or not base:
             return None
         defaults = ProviderConfig.for_connection(key, model, base, provider)
+        if free_only():
+            account = approved_project(provider, key)
+            if not account or model not in account.model_limits:
+                return None
+            return replace(defaults, reasoning_effort=effort, quota_project=account.account,
+                           project_limits=account.account_limits, model_limits=account.model_limits[model])
         if provider == "gemini" and self.public:
             primary_project = os.getenv("MARKINIT_GEMINI_PROJECT", "").strip()
             secondary_project = os.getenv("MARKINIT_GEMINI_FALLBACK_PROJECT", "").strip()
@@ -434,6 +441,8 @@ class ProviderSettings:
                 connected = local and self._adc is not None and self._adc_enabled(profile)
             else:
                 connected = connected and bool(self._endpoint(provider))
+            if free_only():
+                connected = bool(approved_project(provider, self.key(provider)))
             providers.append({
                 "id": provider, "label": label,
                 "auth_methods": methods if local else (),

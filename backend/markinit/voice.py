@@ -9,6 +9,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Path, Request, Response
 
 from .contracts import utcnow
+from .free_inference import free_only
 from .research_api import desk, row_for
 
 router = APIRouter()
@@ -69,6 +70,8 @@ async def voice(request: Request, kind: Literal["research", "shock"],
         saved = conn.execute("SELECT audio FROM voice_cache WHERE key=?", (key,)).fetchone()
         if saved:
             return Response(bytes(saved[0]), media_type="audio/mpeg")
+        if free_only():
+            raise HTTPException(503, "This recording is not in the narration cache.")
         conn.execute("DELETE FROM voice_requests WHERE day<?", ((now - timedelta(days=1)).date().isoformat(),))
         conn.execute("DELETE FROM voice_leases WHERE expires<=?", (now.isoformat(),))
         conn.execute("DELETE FROM voice_cache WHERE created_at<?", ((now - timedelta(days=7)).isoformat(),))
