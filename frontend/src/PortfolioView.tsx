@@ -26,9 +26,13 @@ export function PortfolioDetails({ portfolio }: { portfolio: Portfolio }) {
         ))}
         <tr><th scope="row">Cash</th><td>—</td><td><div className="cell-meter"><span>{percent(portfolio.cash_weight)}</span><meter aria-label="Cash allocation" value={portfolio.cash_weight} /></div></td></tr>
       </DataTable>
-      {sectors.length > 0 && <div className="ref-block"><h3>Sector exposure</h3><div className="tag-list">
-        {sectors.map(([name, weight]) => <span className="tag" key={name}>{name} · {percent(weight)}</span>)}
-      </div></div>}
+      {sectors.length > 0 && <div className="ref-block"><h3>Sector exposure</h3>
+        <ul className="sector-list">
+          {sectors.map(([name, weight]) => <li key={name}>
+            <span>{name}</span><meter aria-label={name + ' portfolio weight'} value={weight} /><strong>{percent(weight)}</strong>
+          </li>)}
+        </ul>
+      </div>}
       {portfolio.notes.length > 0 && <ul className="content-list">{portfolio.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
       <div className="record-id">Portfolio <code>{portfolio.id}</code></div>
     </>
@@ -38,7 +42,7 @@ export function PortfolioDetails({ portfolio }: { portfolio: Portfolio }) {
 export function StressTable({ portfolio }: { portfolio: Portfolio }) {
   if (!portfolio.stress.length) return <Empty icon={ShieldAlert} title="No stress results in this snapshot" />
   return <DataTable label="Portfolio stress tests" headers={['Stress test', 'Portfolio return']}>
-    {portfolio.stress.map((item, index) => <tr key={index}><th scope="row">{item.name}</th><td>{points(item.return_pct)}</td></tr>)}
+    {portfolio.stress.map((item, index) => <tr key={index}><th scope="row">{item.name}</th><td className="stress-return" data-direction={item.return_pct < 0 ? 'down' : undefined}>{points(item.return_pct)}</td></tr>)}
   </DataTable>
 }
 
@@ -50,7 +54,7 @@ export default function PortfolioView({ portfolio, pending }: { portfolio?: Port
           <Empty icon={BriefcaseBusiness} title={pending ? 'Allocation pending' : 'No paper portfolio yet'} detail="Complete a research run to see allocations and portfolio risk limits." />
         )}
       </Panel>
-      {portfolio && <Panel title="Stress tests" detail="Modeled return under each stress defined by the backend."><StressTable portfolio={portfolio} /></Panel>}
+      {portfolio && <Panel title="Stress tests" detail="Estimated portfolio return under each scenario."><StressTable portfolio={portfolio} /></Panel>}
     </div>
   )
 }

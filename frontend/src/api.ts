@@ -13,6 +13,15 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const messages = Array.isArray(detail)
     ? detail.map((item) => `${item.loc?.slice(1).join('.') || 'Request'}: ${item.msg}`).join(' · ')
     : typeof detail === 'string' ? detail : null
+  if (response.status === 429) {
+    const retryAfter = response.headers.get('Retry-After')
+    const wait = retryAfter && /^\d{1,6}$/.test(retryAfter) ? Number(retryAfter) : null
+    throw new Error([
+      'Request limit reached.',
+      messages,
+      wait ? `Try again in ${wait} seconds or open a saved recording.` : 'Try again later or open a saved recording.',
+    ].filter(Boolean).join(' '))
+  }
   throw new Error(messages || `Request failed (HTTP ${response.status}).`)
 }
 

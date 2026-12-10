@@ -158,6 +158,7 @@ function Overview({ company, research, pending, events, connection, go, openEvid
   openEvidence: (id: string) => void
 }) {
   const forecast = research?.forecast
+  const benchmark = forecast?.benchmark === '^NSEI' ? 'the Nifty 50' : forecast?.benchmark
   const verified = research?.evidence.filter((item) => item.status === 'verified').length
   const held = research?.evidence.filter(withheld).length
   const thesis = research?.debate.thesis
@@ -169,7 +170,7 @@ function Overview({ company, research, pending, events, connection, go, openEvid
           <div className="banner-tagline"><span>{company?.symbol || 'Indian equities'}</span>{company && <span>{company.sector}</span>}</div>
           <h2 id="company-heading">{company?.name || 'Company research'}</h2>
           <p className="forecast-summary">{forecast && forecast.probability !== null
-            ? `The estimated chance of beating ${forecast.benchmark} over the next ${forecast.horizon_sessions} trading sessions is ${percent(forecast.probability)}.`
+            ? `The estimated chance of beating ${benchmark} over the next ${forecast.horizon_sessions} trading sessions is ${percent(forecast.probability)}.`
             : pending ? 'The desk is gathering the data needed for a forecast.' : 'A probability estimate will appear when a completed run has sufficient market history.'}</p>
           <div className="banner-actions">
             <button className="button secondary" type="button" onClick={() => go('debate')}><AudioLines size={16} aria-hidden="true" /> Read debate</button>
@@ -185,7 +186,7 @@ function Overview({ company, research, pending, events, connection, go, openEvid
       <div className="overview-metrics">
         <button className="metric-link" type="button" onClick={() => go('forecasts')}>
           <span className="metric-icon"><Gauge size={18} aria-hidden="true" /></span>
-          <Metric label="Outperformance probability" value={forecast ? percent(forecast.probability) : '—'} detail={forecast ? `${forecast.horizon_sessions} sessions vs ${forecast.benchmark}` : 'Waiting for a forecast'} />
+          <Metric label="Outperformance probability" value={forecast ? percent(forecast.probability) : '—'} detail={forecast ? `${forecast.horizon_sessions} sessions vs ${benchmark}` : 'Waiting for a forecast'} />
           <ArrowUpRight size={16} aria-hidden="true" />
         </button>
         <button className="metric-link" type="button" onClick={() => go('evidence')}>
@@ -226,6 +227,7 @@ export default function App() {
   const [postingShock, setPostingShock] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [collapsed, setCollapsed] = useState(false)
+  const [showResearchControls, setShowResearchControls] = useState(false)
   const [recent, setRecent] = useState(readRecent)
   const drawer = useRef<HTMLDialogElement>(null)
   const main = useRef<HTMLElement>(null)
@@ -341,6 +343,7 @@ export default function App() {
       const resetShock = run_id !== location.run ? { shock: null } : {}
       navigate({ run: run_id, ...resetShock, symbol: selected, page: 'research', scope: 'research', citation: null })
       setChoice('')
+      setShowResearchControls(false)
     } catch (error) {
       setSubmitError(errorMessage(error))
     } finally {
@@ -437,7 +440,12 @@ export default function App() {
         <main ref={main} id="main-content" className="main" tabIndex={-1}>
           <div className="page-head">
             <div><h1>{pages[page].title}</h1><p>{pages[page].description}</p></div>
-            {page !== 'settings' && <form className="research-form" onSubmit={runResearch}>
+            {page !== 'settings' && <div className="research-controls" data-expanded={showResearchControls}>
+              <button type="button" className="button secondary research-toggle" aria-expanded={showResearchControls}
+                aria-controls="research-form" onClick={() => setShowResearchControls(!showResearchControls)}>
+                <Radar size={16} aria-hidden="true" /> Research options
+              </button>
+              <form className="research-form" id="research-form" onSubmit={runResearch}>
               <label className="company-select"><span className="sr-only">Company to research</span>
                 <select value={selected} disabled={!universe.companies.length || sending} onChange={(event) => setChoice(event.target.value)}>
                   {!universe.companies.length && <option value="">{universe.loading ? 'Loading companies…' : 'No companies'}</option>}
@@ -449,7 +457,8 @@ export default function App() {
                 {sending || research.pending ? 'Research running' : 'Run research'}
               </button>
               <label className="checkbox-label refresh"><input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} /> Refresh source data</label>
-            </form>}
+              </form>
+            </div>}
           </div>
           {page !== 'settings' && <>
             {recordedReplay && research.result?.provenance && <p className="recorded-meta muted">

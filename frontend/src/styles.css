@@ -389,3 +389,12 @@ meter::-moz-meter-bar { background: var(--green); }
 .sector-list meter { width: 100%; }
 .sector-list strong, .stress-return { font: .8rem var(--mono); text-align: right; }
 .stress-return[data-direction="down"] { color: var(--danger); }
+
+.research-controls { flex: 0 0 auto; width: min(100%, 385px); }
+.research-controls .research-form { width: 100%; }
+.research-toggle { display: none; }
+@media (max-width: 620px) {
+  .research-toggle { display: inline-flex; }
+  .research-controls[data-expanded="false"] .research-form { display: none; }
+  .research-controls .research-form { margin-top: 9px; }
+}
