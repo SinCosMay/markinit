@@ -371,6 +371,7 @@ export default function App() {
   const replayRun = displayRun && ('run_id' in displayRun ? displayRun.run_id : displayRun.id)
   const recordedMode = displayRun && ('debate' in displayRun ? displayRun.debate.thesis.mode : displayRun.revised_thesis.mode)
   const displayEvents = displayRun === shock.result ? shock.events : research.events
+  const recordedAt = displayRun && ('provenance' in displayRun ? displayRun.provenance?.created_at : displayEvents[0]?.at)
   const recordedReplay = !!replayRun && !startedRuns.has(replayRun)
   const service = health.data?.status === 'ok' ? 'Online' : health.error || health.data ? 'Unavailable' : 'Checking'
   const sidebar = {
@@ -464,8 +465,8 @@ export default function App() {
             </div>}
           </div>
           {page !== 'settings' && <>
-            {recordedReplay && displayRun?.provenance && <p className="recorded-meta muted">
-              Recorded {timestamp(displayRun.provenance.created_at)}
+            {recordedReplay && recordedAt && <p className="recorded-meta muted">
+              Recorded {timestamp(recordedAt)}
               {Array.from(new Set(displayEvents.flatMap(event => event.inference?.source === 'live' && event.inference.model
                 ? [event.inference.model] : []))).map(model => <span key={model}> · {model}</span>)}
             </p>}
