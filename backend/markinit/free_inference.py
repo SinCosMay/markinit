@@ -41,6 +41,9 @@ def approved_project(provider: str, key: str) -> FreeProject | None:
         if data is None and provider == "gemini" and os.getenv("MARKINIT_GEMINI_FREE_CONFIRMED") == "1":
             with Path(__file__).with_name("_verified_gemini_free.json").open("rb") as manifest:
                 data = json.loads(manifest.read(4097))
+        if data is None and provider == "groq" and os.getenv("MARKINIT_GROQ_FREE_CONFIRMED") == "1":
+            with Path(__file__).with_name("_verified_groq_free.json").open("rb") as manifest:
+                data = json.loads(manifest.read(4097))
         profile = FreeProject.model_validate(data)
     except (OSError, ValidationError, ValueError, RecursionError):
         return None

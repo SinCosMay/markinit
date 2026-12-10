@@ -9,6 +9,7 @@ tests/
 evaluation/
 scripts/*
 !scripts/stage_gemini_free.mjs
+!scripts/stage_groq_free.mjs
 docs/
 data/
 artifacts/

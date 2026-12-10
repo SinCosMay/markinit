@@ -19,3 +19,4 @@ artifacts/
 
 # Server-only credential-bound artifact, generated during the Vercel build.
 /backend/markinit/_verified_gemini_free.json
+/backend/markinit/_verified_groq_free.json

@@ -205,3 +205,39 @@ def test_gemini_build_profile_requires_operator_confirmation_and_same_key(monkey
     monkeypatch.setenv("MARKINIT_GEMINI_FREE_CONFIRMED", "1")
     assert approved_project("gemini", "fixture-key").model_limits == {GEMINI: (10, 8000, 100)}
     assert approved_project("gemini", "changed-key") is None
+
+
+def test_groq_build_profile_requires_confirmation_and_matching_key(monkeypatch, tmp_path):
+    from markinit import free_inference
+
+    monkeypatch.setattr(free_inference, "__file__", str(tmp_path / "free_inference.py"))
+    monkeypatch.delenv("MARKINIT_FREE_INFERENCE_PROJECTS", raising=False)
+    monkeypatch.delenv("MARKINIT_GROQ_FREE_CONFIRMED", raising=False)
+    (tmp_path / "_verified_groq_free.json").write_text(json.dumps(profile("fixture-key", [GROQ])))
+    assert approved_project("groq", "fixture-key") is None
+    monkeypatch.setenv("MARKINIT_GROQ_FREE_CONFIRMED", "1")
+    assert approved_project("groq", "fixture-key").model_limits == {GROQ: (10, 8000, 100)}
+    assert approved_project("groq", "changed-key") is None
+
+
+def test_groq_manifest_falls_back_from_gemini(monkeypatch, tmp_path):
+    from markinit import free_inference
+
+    monkeypatch.setattr(free_inference, "__file__", str(tmp_path / "free_inference.py"))
+    monkeypatch.delenv("MARKINIT_FREE_INFERENCE_PROJECTS", raising=False)
+    for provider, key, models in [
+        ("gemini", "gemini-fixture", [GEMINI]),
+        ("groq", "groq-fixture", [GROQ, "openai/gpt-oss-20b"]),
+    ]:
+        monkeypatch.setenv(f"MARKINIT_{provider.upper()}_FREE_CONFIRMED", "1")
+        monkeypatch.setenv(f"MARKINIT_{provider.upper()}_API_KEY", key)
+        (tmp_path / f"_verified_{provider}_free.json").write_text(json.dumps(profile(key, models)))
+    monkeypatch.setenv("MARKINIT_FREE_INFERENCE_ONLY", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_DEFAULT_PROVIDER", "gemini")
+    monkeypatch.setenv("MARKINIT_GEMINI_MODEL", GEMINI)
+    configs = asyncio.run(ProviderSettings().debate_configs())
+    default = configs["default"]
+    assert default.model == GEMINI
+    assert default.fallback.model == GROQ
+    assert default.fallback.fallback.model == "openai/gpt-oss-20b"

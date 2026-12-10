@@ -1,6 +1,6 @@
 {
   "framework": "fastapi",
-  "buildCommand": "node scripts/stage_gemini_free.mjs && npm --prefix frontend ci && npm --prefix frontend run build",
+  "buildCommand": "node scripts/stage_gemini_free.mjs && node scripts/stage_groq_free.mjs && npm --prefix frontend ci && npm --prefix frontend run build",
   "functions": {
     "app.py": {
       "maxDuration": 300,
