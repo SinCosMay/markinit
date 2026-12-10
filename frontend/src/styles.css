@@ -348,7 +348,8 @@ meter::-moz-meter-bar { background: var(--green); }
   .topbar { min-height: 54px; }
   .main { padding-top: 21px; padding-bottom: max(32px, env(safe-area-inset-bottom)); }
   .topbar > .badge { flex: 0 1 auto; }
-  .segments button, .checkbox-label, .text-button, .ref, .example-button, .expandable summary, .source-link { min-height: 44px; }
+  .segments button, .checkbox-label, .text-button, .ref, .example-button, .expandable summary, .source-link, .settings-provider-list button { min-height: 44px; }
+  .segments button { min-width: 44px; }
   .expandable summary { align-content: center; }
   .inline-select select { min-height: 44px; }
   .settings-field :is(input, select) { min-height: 44px; }
