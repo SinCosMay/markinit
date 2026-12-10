@@ -171,7 +171,8 @@ class Store:
         return result
 
     def latest(self, symbol: str | None = None, *, frontier: bool = False, prefer_priced: bool = False,
-               allow_priced: bool = True, allow_priced_mixed: bool = False) -> dict | None:
+               allow_priced: bool = True, allow_priced_mixed: bool = False,
+               allow_analyst_mixed: bool = False) -> dict | None:
         with self.connect() as conn:
             row = conn.execute(
                 """SELECT id FROM runs
@@ -181,13 +182,19 @@ class Store:
                           OR (?=1 AND json_extract(result, '$.debate.thesis.mode')='mixed'
                               AND json_extract(result, '$.forecast.probability') IS NOT NULL
                               AND json_extract(result, '$.market') IS NOT NULL
-                              AND (SELECT COUNT(DISTINCT json_extract(payload, '$.actor')) FROM events
+                              AND ((SELECT COUNT(DISTINCT json_extract(payload, '$.actor')) FROM events
                                    WHERE events.run_id=runs.id
                                      AND json_extract(payload, '$.inference.source')='live'
                                      AND ((json_extract(payload, '$.stage')='analysis'
                                            AND json_extract(payload, '$.actor') IN ('bull','bear','skeptic'))
                                           OR (json_extract(payload, '$.stage')='judge'
-                                              AND json_extract(payload, '$.actor')='judge'))) = 4))
+                                              AND json_extract(payload, '$.actor')='judge'))) = 4
+                               OR (?=1 AND (SELECT COUNT(DISTINCT json_extract(payload, '$.stage') || ':' ||
+                                                                  json_extract(payload, '$.actor')) FROM events
+                                   WHERE events.run_id=runs.id
+                                     AND json_extract(payload, '$.inference.source')='live'
+                                     AND json_extract(payload, '$.stage') IN ('analysis','challenge')
+                                     AND json_extract(payload, '$.actor') IN ('bull','bear','skeptic')) = 6))))
                      AND (?=1 OR (json_extract(result, '$.forecast.probability') IS NULL
                                   AND json_extract(result, '$.market') IS NULL))
                      AND NOT EXISTS (
@@ -200,8 +207,8 @@ class Store:
                    ORDER BY CASE WHEN ?=1 AND json_extract(result, '$.forecast.probability') IS NOT NULL
                                  THEN CASE WHEN json_extract(result, '$.debate.thesis.mode')='frontier' THEN 0 ELSE 1 END
                                  ELSE 2 END, created_at DESC LIMIT 1""",
-                (int(symbol is not None), symbol or "", int(frontier), int(allow_priced_mixed), int(allow_priced),
-                 int(prefer_priced)),
+                (int(symbol is not None), symbol or "", int(frontier), int(allow_priced_mixed),
+                 int(allow_analyst_mixed and symbol is not None), int(allow_priced), int(prefer_priced)),
             ).fetchone()
         return self.get(row["id"]) if row else None
 

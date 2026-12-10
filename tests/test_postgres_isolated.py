@@ -198,6 +198,12 @@ def test_priced_recording_requires_live_opening_panel_and_judge_to_display_mixed
         store.event(priced, RunEvent(actor=actor, stage="analysis", state="complete", message="Genuine fixture", inference=trace))
     options = {"frontier": True, "prefer_priced": True, "allow_priced_mixed": True}
     assert store.latest(**options)["id"] == frontier
+    assert store.latest("HDFCBANK", **options, allow_analyst_mixed=True) is None
+    for actor in ("bull", "bear", "skeptic"):
+        store.event(priced, RunEvent(actor=actor, stage="challenge", state="complete", message="Fixture", inference=trace))
+    assert store.latest("HDFCBANK", **options, allow_analyst_mixed=True)["id"] == priced
+    assert store.latest(**options, allow_analyst_mixed=True)["id"] == frontier
+    assert store.latest("HDFCBANK", **options, allow_analyst_mixed=True, allow_priced=False) is None
     store.event(priced, RunEvent(actor="judge", stage="judge", state="complete", message="Genuine fixture", inference=trace))
     assert store.latest(**options)["id"] == priced
     assert store.latest(**options, allow_priced=False)["id"] == frontier

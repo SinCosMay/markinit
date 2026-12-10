@@ -107,6 +107,14 @@ def test_operator_recovery(monkeypatch, tmp_path, scenario):
                     event.seq for event in original_events if event.stage == "analysis"
                 )))
 
+        if scenario != "evidence":
+            assert client.get("/api/recorded").json() is None
+            if scenario != "audit":
+                recorded = client.get("/api/recorded", params={"symbol": symbol}).json()
+                assert recorded["run_id"] == source_id and recorded["mode"] == "mixed"
+            else:
+                assert client.get("/api/recorded", params={"symbol": symbol}).json() is None
+
         url = f"/api/research/{source_id}/retry-judge"
         assert client.post(url, json={}).status_code == 404
         headers = {"Authorization": "Bearer synthetic-operator-token"}
