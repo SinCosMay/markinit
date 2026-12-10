@@ -182,16 +182,21 @@ function ComparisonSide({ label, forecast, thesis, portfolio, recorded, openEvid
       <h3>{label}</h3>
       <div className="metric-grid two">
         <Metric label="Statistical forecast" value={percent(forecast.probability)} detail={`${date(forecast.as_of)} · ${forecast.horizon_sessions} sessions`} />
-        <Metric label="Thesis execution" value={recorded ? 'Recorded replay' : inferenceMode[thesis.mode]} detail={recorded ? inferenceMode[thesis.mode] : undefined} />
+        <Metric label="Portfolio cash" value={percent(portfolio.cash_weight)}
+          detail={portfolio.drawdown_triggered ? 'Drawdown guard active' : `${portfolio.positions.length} modeled holdings`} />
       </div>
-      <div className="record-id">Forecast <code>{forecast.id}</code></div>
-      <p className="thesis-body">{thesis.summary}</p>
-      <div className="ref-block"><h4>Thesis citations</h4><RefList ids={thesis.evidence_ids} open={openEvidence} /></div>
-      {thesis.disagreements.length > 0 && <details className="expandable"><summary>Open disagreements</summary>
-        <ul className="content-list">{thesis.disagreements.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
-      <Explanation thesis={thesis} />
       <details className="expandable">
-        <summary>Paper portfolio · {percent(portfolio.cash_weight)} cash</summary>
+        <summary>Thesis and citations</summary>
+        <p className="muted">{recorded && 'Recorded replay · '}{inferenceMode[thesis.mode]}</p>
+        <div className="record-id">Forecast <code>{forecast.id}</code></div>
+        <p className="thesis-body">{thesis.summary}</p>
+        <div className="ref-block"><h4>Thesis citations</h4><RefList ids={thesis.evidence_ids} open={openEvidence} /></div>
+        {thesis.disagreements.length > 0 && <details className="expandable"><summary>Open disagreements</summary>
+          <ul className="content-list">{thesis.disagreements.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+        <Explanation thesis={thesis} />
+      </details>
+      <details className="expandable">
+        <summary>Holdings, limits and stress tests</summary>
         <PortfolioDetails portfolio={portfolio} />
         <StressTable portfolio={portfolio} />
       </details>
@@ -212,6 +217,9 @@ export default function ShockView({ baseline, result, events, pending, submit, g
 }) {
   const earlier = new Map(baseline?.evidence.map((item) => [item.id, item.status]))
   const sourceChanges = result?.source_evidence?.filter((item) => earlier.get(item.id) !== item.status) ?? []
+  const previousProbability = result?.previous_forecast.probability ?? null
+  const revisedProbability = result?.revised_forecast.probability ?? null
+  const probabilityChange = previousProbability === null || revisedProbability === null ? null : 100 * (revisedProbability - previousProbability)
   return (
     <div className="stack">
       {baseline ? <ShockForm key={baseline.run_id} baseline={baseline} pending={pending} submit={submit} /> :
@@ -237,6 +245,9 @@ export default function ShockView({ baseline, result, events, pending, submit, g
         </Panel>
         <Panel title="Before and after" detail={result.status === 'hypothetical' ? 'The scenario impact is evaluated separately from the research snapshot.' : 'Compare the baseline with the result of the event assessment.'}
           action={<GitCompareArrows size={21} className="panel-icon" aria-hidden="true" />}>
+          {probabilityChange !== null && <p className="comparison-summary">
+            {probabilityChange === 0 ? 'Statistical forecast unchanged.' : `Statistical forecast change: ${points(probabilityChange, ' percentage points')}.`}
+          </p>}
           <div className="comparison-grid">
             <ComparisonSide label="Before · baseline" forecast={result.previous_forecast} thesis={result.previous_thesis} portfolio={result.previous_portfolio} recorded openEvidence={openBaselineEvidence} />
             <ComparisonSide label={result.status === 'hypothetical' ? 'After · scenario' : 'After · assessed'} forecast={result.revised_forecast} thesis={result.revised_thesis} portfolio={result.revised_portfolio} recorded={result.deliberation_rerun !== true} openEvidence={openEvidence} />

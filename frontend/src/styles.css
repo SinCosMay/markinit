@@ -398,3 +398,12 @@ meter::-moz-meter-bar { background: var(--green); }
   .research-controls[data-expanded="false"] .research-form { display: none; }
   .research-controls .research-form { margin-top: 9px; }
 }
+
+.allocation-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 8px; }
+.allocation-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(35px, 100px) 57px; align-items: center; gap: 8px; padding: 9px 10px; }
+.allocation-list li + li { border-top: 1px solid var(--border); }
+.allocation-list strong { display: block; font-size: .88rem; }
+.allocation-list small { display: block; margin-top: 2px; color: var(--muted); font-size: .76rem; }
+.allocation-list meter { width: 100%; min-width: 0; }
+.allocation-list li > span { text-align: right; font: .8rem var(--mono); }
+.comparison-summary { font-size: .87rem; font-weight: 730; }

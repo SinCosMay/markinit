@@ -17,15 +17,15 @@ export function PortfolioDetails({ portfolio }: { portfolio: Portfolio }) {
         <Metric label="Sector cap" value={percent(portfolio.max_sector)} />
         <Metric label="Drawdown" value={percent(portfolio.drawdown)} detail={`Limit ${percent(portfolio.drawdown_limit)}`} />
       </div>
-      <DataTable label="Portfolio allocations" headers={['Holding', 'Sector', 'Allocation']}>
-        {positions.map((item) => (
-          <tr key={item.symbol}>
-            <th scope="row">{item.symbol}</th><td>{item.sector}</td>
-            <td><div className="cell-meter"><span>{percent(item.weight)}</span><meter aria-label={item.symbol + ' allocation'} value={item.weight} /></div></td>
-          </tr>
-        ))}
-        <tr><th scope="row">Cash</th><td>—</td><td><div className="cell-meter"><span>{percent(portfolio.cash_weight)}</span><meter aria-label="Cash allocation" value={portfolio.cash_weight} /></div></td></tr>
-      </DataTable>
+      <div className="ref-block"><h3>Holdings</h3>
+        <ul className="allocation-list">
+          {[...positions, { symbol: 'Cash', sector: '', weight: portfolio.cash_weight }].map((item) => <li key={item.symbol}>
+            <div><strong>{item.symbol}</strong>{item.sector && <small>{item.sector}</small>}</div>
+            <meter aria-label={item.symbol + ' allocation'} value={item.weight} />
+            <span>{percent(item.weight)}</span>
+          </li>)}
+        </ul>
+      </div>
       {sectors.length > 0 && <div className="ref-block"><h3>Sector exposure</h3>
         <ul className="sector-list">
           {sectors.map(([name, weight]) => <li key={name}>
