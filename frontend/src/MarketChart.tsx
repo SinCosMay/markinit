@@ -60,12 +60,12 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
     for (let tick = 0; tick <= 4; tick++) {
       const value = lower + tick / 4 * (upper - lower)
       const line = Math.round(y(value)) + 0.5
-      context.strokeStyle = '#34373f'
+      context.strokeStyle = 'rgba(255, 255, 255, 0.08)'
       context.beginPath()
       context.moveTo(margins.left, line)
       context.lineTo(right, line)
       context.stroke()
-      context.fillStyle = '#a9aeb9'
+      context.fillStyle = '#98a0ae'
       context.fillText(number(value), right + 10, line)
     }
 
@@ -89,12 +89,12 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
       context.lineTo(barX(bars[bars.length - 1]), bottom)
       context.lineTo(barX(bars[0]), bottom)
       context.closePath()
-      context.fillStyle = 'rgba(167, 217, 192, .08)'
+      context.fillStyle = 'rgba(142, 224, 181, 0.09)'
       context.fill()
       trace()
       context.lineWidth = 2
       context.lineJoin = 'round'
-      context.strokeStyle = '#a7d9c0'
+      context.strokeStyle = '#8ee0b5'
       context.stroke()
     }
 
@@ -103,7 +103,7 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
       context.beginPath()
       context.setLineDash([4, 4])
       context.lineWidth = 1
-      context.strokeStyle = '#818d88'
+      context.strokeStyle = 'rgba(255, 255, 255, 0.25)'
       context.moveTo(barX(selected), margins.top)
       context.lineTo(barX(selected), bottom)
       context.stroke()
@@ -111,7 +111,7 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
     }
     context.beginPath()
     context.arc(barX(highlighted), y(highlighted.close), 4, 0, 2 * Math.PI)
-    context.fillStyle = '#a7d9c0'
+    context.fillStyle = '#8ee0b5'
     context.fill()
   }, [bars, canvas, first, height, last, selected, span, width])
 
@@ -196,7 +196,7 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
         </>
       ) : (
         <div className="no-market">
-          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'The provider returned no closing prices for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
+          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'No closing prices were returned for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
           {market && <SourceLink url={market.source_url} label={sourceLabel} />}
           {!market && !pending && <div className="muted">
             No authorized closing-price snapshot is available for this view.
