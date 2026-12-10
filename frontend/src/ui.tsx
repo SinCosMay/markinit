@@ -26,7 +26,7 @@ export function Badge({ value, label }: { value: string; label?: string }) {
 }
 
 export const inferenceMode = {
-  frontier: 'Live inference',
+  frontier: 'Full AI debate',
   mixed: 'Mixed inference',
   deterministic: 'Deterministic fallback',
   replayed: 'Recorded replay',

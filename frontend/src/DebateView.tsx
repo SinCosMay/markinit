@@ -152,7 +152,7 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
 }
 
 function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
-  const labels = { live: 'Live inference', cache: 'Cached inference', fallback: 'Deterministic fallback' }
+  const labels = { live: 'AI response', cache: 'Cached inference', fallback: 'Deterministic fallback' }
   const usage = !compact && trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
       ? ` · ${number(trace.input_tokens)} in · ${number(trace.output_tokens)} out` : ''}`

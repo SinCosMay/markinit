@@ -96,8 +96,8 @@ function deriveStatus({
 }): { value: string; label: string } {
   if (hasError) return { value: 'failed', label: 'Error' }
   if (pending) {
-    if (connection === 'live') return { value: 'live', label: 'Live · Streaming' }
-    if (connection === 'reconnecting') return { value: 'degraded', label: 'Live · Reconnecting' }
+    if (connection === 'live') return { value: 'live', label: 'Running · Streaming' }
+    if (connection === 'reconnecting') return { value: 'degraded', label: 'Reconnecting' }
     return { value: 'running', label: 'Running' }
   }
   if (displayRun && recordedReplay) {
@@ -224,6 +224,9 @@ function Overview({ company, research, pending, failed, events, connection, go, 
   const verified = research?.evidence.filter((item) => item.status === 'verified').length
   const held = research?.evidence.filter(withheld).length
   const thesis = research?.debate.thesis
+  const [summary, ...sourcePassages] = thesis?.summary.split(
+    /\n(?=Verified (?:source|passage) |Attributed source excerpt )/,
+  ) ?? []
 
   return (
     <div className="stack overview">
@@ -268,7 +271,11 @@ function Overview({ company, research, pending, failed, events, connection, go, 
         <div className="thesis-lead">
           {thesis ? (
             <>
-              <p className="thesis-body">{thesis.summary}</p>
+              <p className="thesis-body">{summary}</p>
+              {sourcePassages.length > 0 && <details className="expandable">
+                <summary>Quoted passages in the judgment</summary>
+                <p className="thesis-body">{sourcePassages.join('\n')}</p>
+              </details>}
               {thesis.evidence_ids.length > 0 && (
                 <div className="thesis-citations">
                   <span className="citation-label">Sources</span>
