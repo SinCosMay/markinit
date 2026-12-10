@@ -157,7 +157,8 @@ function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; co
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
       ? ` · ${number(trace.input_tokens)} in · ${number(trace.output_tokens)} out` : ''}`
     : null
-  return <p className="muted">{[labels[trace.source], usage, trace.failure].filter(Boolean).join(' · ')}</p>
+  const failure = trace.failure ? trace.failure.replace(/\bprovider\b/gi, 'inference') : null
+  return <p className="muted">{[labels[trace.source], usage, failure].filter(Boolean).join(' · ')}</p>
 }
 
 export function EventList({ events, compact = false }: { events: RunEvent[]; compact?: boolean }) {

@@ -332,6 +332,7 @@ export default function App() {
   const [showResearchControls, setShowResearchControls] = useState(false)
   const [recent, setRecent] = useState(readRecent)
   const drawer = useRef<HTMLDialogElement>(null)
+  const drawerClose = useRef<HTMLButtonElement>(null)
   const main = useRef<HTMLElement>(null)
   const universe = useCompanies()
   const health = useResource<{ status: string }>('health')
@@ -533,7 +534,7 @@ export default function App() {
       <dialog ref={drawer} className="mobile-drawer" id="mobile-navigation" aria-label="Workspace navigation"
         onClick={(event) => { if (event.target === event.currentTarget) drawer.current?.close() }}>
         <div className="sidebar drawer-body">
-          <SidebarContent {...sidebar} includeViews control={<button className="icon-button" autoFocus type="button"
+          <SidebarContent {...sidebar} includeViews control={<button ref={drawerClose} className="icon-button" autoFocus type="button"
             aria-label="Close navigation" onClick={() => drawer.current?.close()}><X size={19} aria-hidden="true" /></button>} />
         </div>
       </dialog>
@@ -542,7 +543,10 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-main">
             <button className="icon-button menu-button" type="button" aria-haspopup="dialog"
-              aria-controls="mobile-navigation" aria-label="Open navigation" onClick={() => drawer.current?.showModal()}>
+              aria-controls="mobile-navigation" aria-label="Open navigation" onClick={() => {
+                drawer.current?.showModal()
+                drawerClose.current?.focus()
+              }}>
               <Menu size={20} aria-hidden="true" />
             </button>
             <div className="session-pill">
@@ -578,7 +582,7 @@ export default function App() {
               <div className="research-controls" data-expanded={showResearchControls}>
                 <button type="button" className="button secondary research-toggle" aria-expanded={showResearchControls}
                   aria-controls="research-form" onClick={() => setShowResearchControls(!showResearchControls)}>
-                  <Play size={14} aria-hidden="true" /> Run research
+                  <Play size={14} aria-hidden="true" /> Research options
                 </button>
                 <form className="research-form" id="research-form" onSubmit={runResearch}>
                   <label className="checkbox-label refresh-toggle">

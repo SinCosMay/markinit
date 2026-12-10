@@ -169,6 +169,7 @@ h1 { font-size: clamp(1.5rem, 2.5vw, 2.05rem); font-weight: 790; line-height: 1.
 }
 .refresh-toggle:hover { border-color: var(--border-strong); color: var(--ink); }
 .research-toggle { display: none; }
+.button.research-toggle { display: none; }
 
 .view-tabs {
   display: flex; align-items: center; gap: 4px;
@@ -521,7 +522,7 @@ meter::-moz-meter-bar { background: var(--green); }
   .metric-grid.four, .metric-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .timeline:not(.compact) li { grid-template-columns: 8px minmax(0, 1fr); }
   .timeline:not(.compact) time { grid-column: 2; }
-  .research-toggle { display: inline-flex; }
+  .button.research-toggle { display: inline-flex; }
   .research-controls[data-expanded="false"] .research-form { display: none; }
   .research-controls .research-form { margin-top: 10px; }
 }
