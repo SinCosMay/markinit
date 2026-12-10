@@ -8,6 +8,9 @@ on:
         type: boolean
         description: Run one bounded structured-output check for each authorized Gemini model
         default: false
+      verify_gemini_model:
+        type: string
+        description: Optional exact model ID for a single-model compatibility check
 permissions:
   contents: read
 concurrency:
@@ -60,13 +63,14 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.MARKINIT_VERCEL_TOKEN }}
           DEFAULT_PROVIDER: ${{ vars.MARKINIT_DEFAULT_PROVIDER || 'groq' }}
           GROQ_MODEL: ${{ vars.MARKINIT_GROQ_MODEL || 'openai/gpt-oss-120b' }}
+          GEMINI_PROBE_MODEL: ${{ inputs.verify_gemini_model }}
         run: |
           : "${VERCEL_TOKEN:?Missing Markinit deployment token}"
           : "${VERCEL_PROJECT_ID:?Missing Markinit deployment project}"
           : "${VERCEL_ORG_ID:?Missing Markinit deployment organization}"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
-            --build-env "MARKINIT_VERIFY_GEMINI_FREE=${{ inputs.verify_gemini && 'true' || 'false' }}" \
+            --build-env "MARKINIT_VERIFY_GEMINI_FREE=${{ inputs.verify_gemini && 'true' || 'false' }}" --build-env "MARKINIT_VERIFY_GEMINI_MODEL=$GEMINI_PROBE_MODEL" \
             --env "MARKINIT_RELEASE=$GITHUB_SHA" \
             --env MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR=authorized_market \
             --env "MARKINIT_DEFAULT_PROVIDER=$DEFAULT_PROVIDER" --env "MARKINIT_GROQ_MODEL=$GROQ_MODEL" \

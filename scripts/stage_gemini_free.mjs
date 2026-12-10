@@ -98,16 +98,25 @@ async function main() {
   }
   const available = await discover(key, fetch)
   console.log('Gemini catalog eligible text models:', JSON.stringify([...available]))
+  const ready = new Set((process.env.MARKINIT_GEMINI_FREE_READY_MODELS || '').split(',').map(name => name.trim()))
+  const verify = process.env.MARKINIT_VERIFY_GEMINI_FREE === 'true'
+  const selected = process.env.MARKINIT_VERIFY_GEMINI_MODEL || ''
+  if (selected && !candidates.includes(selected)) throw new Error('Invalid probe selection')
   const admitted = {}
+  const probeTargets = []
   for (const [id, limit] of Object.entries(policy.model_limits)) {
     if (!candidates.includes(id) || !allowedQuota(limit)) throw new Error('Invalid approved model quota')
     if (!available.has(id)) continue
-    if (process.env.MARKINIT_VERIFY_GEMINI_FREE === 'true') {
-      const evidence = await probe(key, id, fetch)
-      console.log('Gemini structured probe:', JSON.stringify({ id, ...evidence }))
-      if (!evidence.valid) continue
+    if (verify && (!selected || selected === id)) {
+      probeTargets.push(id)
+      continue
     }
-    admitted[id] = limit
+    if (ready.has(id)) admitted[id] = limit
+  }
+  for (const id of probeTargets) {
+    const evidence = await probe(key, id, fetch)
+    console.log('Gemini structured probe:', JSON.stringify({ id, ...evidence }))
+    if (evidence.valid) admitted[id] = policy.model_limits[id]
   }
   if (!Object.keys(admitted).length) throw new Error('No quota-approved Gemini model authenticated successfully')
   await writeFile(output, JSON.stringify({

@@ -80,6 +80,8 @@ Gemini secret to list models. It writes the intersection of available text
 models and `MARKINIT_GEMINI_FREE_QUOTAS` into a server-only artifact pinned to
 that key. Remove the confirmation before rotating to an unverified project.
 Authorized manual deployments can request one small structured probe per
-eligible model with `verify_gemini=true`. Regular builds list models without
-invoking inference. The Build log contains model identifiers and probe
+eligible model with `verify_gemini=true` and can target one model with
+`verify_gemini_model`. Regular builds list models without invoking inference.
+They only admit previously verified models listed in the production
+`MARKINIT_GEMINI_FREE_READY_MODELS` setting. The Build log contains model identifiers and probe
 status, never credentials or returned text.
