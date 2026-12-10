@@ -93,6 +93,11 @@ def test_captured_policy_shocks_http(monkeypatch, tmp_path):
             assert conditional["rate_change_bps"] == magnitude
             assert 0 < abs(conditional["adjustment"]) <= 0.040000001
             assert conditional["historical_events"] >= 4
+            invested = sum(p["weight"] for p in baseline["portfolio"]["positions"])
+            assert conditional["equity_weight"] == pytest.approx(invested)
+            assert conditional["covered_portfolio_weight"] == pytest.approx(invested)
+            assert conditional["modeled_rate_change_bps"] is not None
+            assert conditional["portfolio_relative_stress_pct"] <= 0
             assert set(conditional["evidence_ids"]) <= {item["id"] for item in result["source_evidence"]
                                                           if item["status"] == "verified"}
             assert result["revised_forecast"] == baseline["forecast"]

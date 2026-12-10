@@ -4,7 +4,7 @@ from hashlib import sha256
 from math import fsum
 from statistics import mean
 
-from .contracts import EventConditionedForecast
+from .contracts import HypotheticalPolicyForecast
 from .event_forecast import repo_change
 from .policy_model import (
     adjustment_interval,
@@ -48,7 +48,17 @@ def rate_move(text: str) -> float | None:
     return -amount if match["verb"].lower().startswith(("cut", "reduc", "lower", "decrease")) else amount
 
 
-def scenario(baseline, benchmark, historical, requested):
+def _relative_downside(rows, values, applied):
+    xs = [row.change_bps / 50 for row in rows]
+    mx, my = mean(xs), mean(values)
+    beta = fsum((x - mx) * (y - my) for x, y in zip(xs, values, strict=True)) / (
+        1 + fsum((x - mx) ** 2 for x in xs)
+    )
+    residuals = sorted(y - my - beta * (x - mx) for x, y in zip(xs, values, strict=True))
+    return min(0.0, 100 * (beta * applied / 50 + residuals[(len(rows) - 1) // 4]))
+
+
+def scenario(baseline, benchmark, historical, requested, *, portfolio_markets=None):
     """Fit only completed pre-baseline windows, shrink and cap extrapolation."""
     f, stock = baseline.forecast, baseline.market
     if f.probability is None or not 0 < f.probability < 1 or not stock or not benchmark:
@@ -71,28 +81,46 @@ def scenario(baseline, benchmark, historical, requested):
     applied = max(-bound, min(bound, requested))
     slope, error = fit_policy(rows)
     prediction = revised_probability(f.probability, applied, slope)
-    # Ridge regression of relative return against signed move, with a
-    # centered intercept and one unit of slope regularization.
-    xs = [row.change_bps / 50 for row in rows]
-    ys = [row.relative_move for row in rows]
-    mx, my = mean(xs), mean(ys)
-    beta = fsum((x-mx)*(y-my) for x,y in zip(xs,ys,strict=True))/(1+fsum((x-mx)**2 for x in xs))
-    residuals = sorted(y-my-beta*(x-mx) for x,y in zip(xs,ys,strict=True))
-    downside = min(0.0, 100*(beta*applied/50 + residuals[(len(rows)-1)//4]))
-    weight = sum(p.weight for p in baseline.portfolio.positions if p.symbol == baseline.company.symbol)
+    # Fit a regularized signed-move sensitivity and lower-quartile residual.
+    downside = _relative_downside(rows, [row.relative_move for row in rows], applied)
+    # Match the same decision/maturity windows across actual recorded holdings.
+    # Cash and unavailable holdings are not assumed to earn a benchmark return.
+    archived = dict(portfolio_markets or {})
+    archived[baseline.company.symbol] = stock
+    returns = [0.0] * len(rows)
+    covered = 0.0
+    equity = fsum(p.weight for p in baseline.portfolio.positions)
+    for position in baseline.portfolio.positions:
+        series = archived.get(position.symbol)
+        if not series:
+            continue
+        windows = rows if position.symbol == baseline.company.symbol else policy_windows(
+            series, benchmark, moves, as_of=f.as_of, horizon=f.horizon_sessions
+        )
+        indexed = {(w.decision, w.end): w.relative_move for w in windows}
+        if not all((w.decision, w.end) in indexed for w in rows):
+            continue
+        covered += position.weight
+        for i, row in enumerate(rows):
+            returns[i] += position.weight * indexed[(row.decision, row.end)]
+    portfolio_downside = _relative_downside(rows, returns, applied)
     ids = [decisions[row.decision][1].id for row in rows]
-    result = EventConditionedForecast(
+    result = HypotheticalPolicyForecast(
         id="scenario-policy:"+sha256(repr((f.id, requested, ids)).encode()).hexdigest()[:32],
         baseline_id=f.id, evidence_ids=ids, sector=baseline.company.sector,
         rate_change_bps=requested, historical_events=len(rows), probability=prediction,
         adjustment=prediction-f.probability, residual_interval=adjustment_interval(f.probability, applied,slope,error),
-        focus_relative_stress_pct=downside, portfolio_relative_stress_pct=downside*weight,
+        focus_relative_stress_pct=downside, portfolio_relative_stress_pct=portfolio_downside,
+        modeled_rate_change_bps=applied, covered_portfolio_weight=min(1.0, covered),
+        equity_weight=min(1.0, equity),
     )
     scores = chronological_scores(rows)
     note = (f"Exploratory hypothetical sensitivity, not a verified event or causal prediction. "
             f"{len(rows)} completed historical windows; requested {requested:+g} bps, modeled {applied:+g} bps "
             f"(limited to observed magnitude). Probability change capped at 4 percentage points. "
-            f"Portfolio stress is the focus holding's relative downside contribution, not total portfolio return.")
+            f"Portfolio sensitivity covers {100*covered:.1f}% of portfolio value "
+            f"out of {100*equity:.1f}% invested in equities; it measures covered holdings' "
+            "relative downside contribution, not total portfolio return.")
     if scores:
         note += (f" On {len(scores)} chronological windows, scenario model Brier "
                  f"{mean(s.candidate_loss for s in scores):.4f}, statistical baseline "

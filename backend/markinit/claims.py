@@ -61,8 +61,9 @@ _DIRECTIONS = tuple(re.compile(p) for p in (
     rf"{_ISSUER}(?:['’]s|:)? {_STATISTIC} (?:was )?{_MOVE} (?:by )?{_NUMBER}\s*{_CHANGE} (?:in|for|during) {_PERIOD},? {_BASELINE}",
 ))
 _DISCLOSURE = re.compile(
-    rf"{_ISSUER} (?:has )?(?:informed|notified|advised) (?:the )?exchange (?:about|of|regarding|on) "
-    r"(?P<object>[\w][\w .,&%'₹()/\-]{2,300})", re.IGNORECASE,
+    rf"{_ISSUER} (?:has )?(?:(?:informed|notified|advised) (?:the )?exchange (?:about|of|regarding|on)|"
+    r"(?:filed|submitted) (?:an? )?exchange (?:notice|disclosure) (?:about|on|regarding|concerning)) "
+    r"(?P<object>[^\r\n!?;]{3,300})", re.IGNORECASE,
 )
 _CONFIRMATION = re.compile(
     rf"{_ISSUER} (?P<verb>confirmed|denied) that (?P<object>[\w][\w .,&%'₹()/\-]{{2,300}})", re.IGNORECASE,
@@ -95,7 +96,7 @@ _POLICY = re.compile(
 # Distinguish a change in the rate from its resulting absolute level.
 _POLICY_DELTA = re.compile(
     rf"(?P<bank>rbi|(?:the )?reserve bank of india|(?:the )?rbi monetary policy committee) "
-    r"(?P<action>raised|increased|hiked|cut|reduced|lowered) "
+    r"(?P<action>raised|raises|increased|increases|hiked|hikes|cut|cuts|reduced|reduces|lowered|lowers) "
     r"(?:the )?(?P<rate>policy repo rate|repo rate|reverse repo rate|standing deposit facility rate|"
     rf"marginal standing facility rate|cash reserve ratio) by {_NUMBER}\s*"
     rf"(?P<unit>basis points?|bps|percentage points?)(?: on (?P<day>{_DAY}))?",
@@ -248,7 +249,7 @@ def _parse_policy(text: str) -> tuple[tuple[str, ...], Decimal] | None:
             return None
         if p["unit"].startswith("basis") or p["unit"] == "bps":
             amount /= 100
-        if p["action"] in {"cut", "reduced", "lowered"}:
+        if p["action"] in {"cut", "cuts", "reduced", "reduces", "lowered", "lowers"}:
             amount = -amount
         return (("policy-rate-change-pp", "rbi", p["rate"].removeprefix("policy "), day), amount)
     if policy := _POLICY.fullmatch(text):
@@ -313,7 +314,12 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
             scope = "board-recommendation" if action == "recommended" else "board-approval"
             return ((scope, _issuer(board["subject"]), _object(board["subject_matter"])), action != "rejected")
     if found := _DISCLOSURE.fullmatch(text):
-        obj = _object(found["object"])
+        raw = found["object"].strip()
+        if (raw[0], raw[-1]) in {("'", "'"), ('"', '"'), ("‘", "’"), ("“", "”")}:
+            raw = raw[1:-1].strip()
+        if not raw:
+            return None
+        obj = _object(raw)
         if obj in {"action(s) taken or orders passed", "actions taken or orders passed", "actions or orders"}:
             obj = "actions taken or orders passed"
         return (("disclosed-to-exchange", _issuer(found["subject"]), obj), True)

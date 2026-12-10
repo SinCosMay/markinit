@@ -269,6 +269,12 @@ class EventConditionedForecast(PolicyConditionedForecast):
     portfolio_relative_stress_pct: float
 
 
+class HypotheticalPolicyForecast(EventConditionedForecast):
+    modeled_rate_change_bps: float | None = None
+    covered_portfolio_weight: float | None = Field(default=None, ge=0, le=1)
+    equity_weight: float | None = Field(default=None, ge=0, le=1)
+
+
 class PolicyMarketObservation(Contract):
     evidence_id: str
     rate_change_bps: float
@@ -293,7 +299,7 @@ class ShockResult(Contract):
     revised_forecast: Forecast
     event_conditioned_forecast: EventConditionedForecast | None = None
     policy_market_observation: PolicyMarketObservation | None = None
-    hypothetical_policy_forecast: EventConditionedForecast | None = None
+    hypothetical_policy_forecast: HypotheticalPolicyForecast | None = None
     previous_thesis: Thesis
     revised_thesis: Thesis
     deliberation_rerun: bool | None = None

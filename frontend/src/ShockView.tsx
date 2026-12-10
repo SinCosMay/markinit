@@ -282,9 +282,11 @@ export default function ShockView({ baseline, result, events, pending, submit, g
               detail={points(100 * result.hypothetical_policy_forecast.adjustment, ' percentage points')} />
             <Metric label="Requested rate change" value={String(result.hypothetical_policy_forecast.rate_change_bps) + " bps"}
               detail={String(result.hypothetical_policy_forecast.historical_events) + " completed historical decisions"} />
-            <Metric label="Focus holding downside contribution" value={points(result.hypothetical_policy_forecast.portfolio_relative_stress_pct)}
-              detail="Relative stress; not a prediction of total portfolio return" />
+            <Metric label={result.hypothetical_policy_forecast.covered_portfolio_weight == null ? "Focus holding downside contribution" : "Covered portfolio downside contribution"}
+              value={result.hypothetical_policy_forecast.covered_portfolio_weight === 0 ? "Unavailable" : points(result.hypothetical_policy_forecast.portfolio_relative_stress_pct)}
+              detail={result.hypothetical_policy_forecast.covered_portfolio_weight == null ? "Relative stress; not total portfolio return" : percent(result.hypothetical_policy_forecast.covered_portfolio_weight) + " of portfolio value covered; relative stress"} />
           </div>
+          {result.hypothetical_policy_forecast.modeled_rate_change_bps != null && result.hypothetical_policy_forecast.modeled_rate_change_bps !== result.hypothetical_policy_forecast.rate_change_bps && <p className="muted">Modeled rate change: {result.hypothetical_policy_forecast.modeled_rate_change_bps} bps (limited to historical support).</p>}
           <p className="muted">Approximate uncapped change interval: {points(100 * result.hypothetical_policy_forecast.residual_interval[0], ' pp')} to {points(100 * result.hypothetical_policy_forecast.residual_interval[1], ' pp')}.</p>
           <RefList ids={result.hypothetical_policy_forecast.evidence_ids} open={openEvidence} />
         </Panel>}

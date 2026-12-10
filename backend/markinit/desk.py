@@ -693,6 +693,7 @@ class Desk:
             await self._prime_policy_history(run_id, statistical, evidence, all_evidence)
         hypothetical_result = None
         scenario_sources = []
+        scenario_markets = {}
         requested_move = rate_move(shock.text)
         if status in {"hypothetical", "unverified"} and requested_move is not None:
             # This branch does not publish the submission, issue forecasts, or rebalance.
@@ -704,6 +705,17 @@ class Desk:
                         if item and item.symbol == baseline.forecast.benchmark:
                             archived_benchmark = item
                             break
+            if archived_benchmark and baseline.market:
+                scenario_markets = {archived_benchmark.symbol: archived_benchmark,
+                                    baseline.company.symbol: baseline.market}
+                if graph:
+                    wanted = {p.symbol for p in baseline.portfolio.positions} - scenario_markets.keys()
+                    for node in graph.nodes:
+                        if node.id.startswith("market:") and wanted:
+                            series = self.store.market_input(baseline.run_id, node.id)
+                            if series and series.symbol in wanted:
+                                scenario_markets[series.symbol] = series
+                                wanted.remove(series.symbol)
             history = [item for item in all_evidence if repo_change(item)]
             if (os.getenv("MARKINIT_RBI_POLICY_RESOLUTIONS") == "1"
                     and os.getenv("MARKINIT_EVIDENCE_MODE") != "off"):
@@ -715,7 +727,9 @@ class Desk:
                     history = [*history, *assess(docs, []).evidence]
                 except (TimeoutError, connectors.ConnectorUnavailable):
                     reasons.append("Some historical policy sources could not be refreshed.")
-            hypothetical_result, note = policy_scenario(baseline, archived_benchmark, history, requested_move)
+            hypothetical_result, note = policy_scenario(
+                baseline, archived_benchmark, history, requested_move, portfolio_markets=scenario_markets,
+            )
             reasons.append(note)
             if hypothetical_result:
                 scenario_sources = [item for item in history if item.id in hypothetical_result.evidence_ids]
@@ -800,6 +814,7 @@ class Desk:
                 historical_support=[item for item in all_current if conditioned and item.id in conditioned.evidence_ids],
                 observation=observation, observation_inputs=observation_inputs,
                 hypothetical_result=hypothetical_result, scenario_sources=scenario_sources,
+                scenario_markets=scenario_markets,
             )
         await emit(RunEvent(
             stage="shock", actor="desk", state="complete", message="Comparison and evidence trail recorded.",
@@ -810,6 +825,7 @@ class Desk:
         statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
         *, market_revision=None, allocation_recomputed=False, conditioned=None, historical_support=(),
         observation=None, observation_inputs=None, hypothetical_result=None, scenario_sources=(),
+        scenario_markets=None,
     ):
         graph_inputs = [*canonical, *supporting_evidence, *historical_support] if status == "verified" else baseline.evidence
         graph_inputs = [*graph_inputs, *scenario_sources]
@@ -833,6 +849,8 @@ class Desk:
         )
         if observation_inputs:
             markets = {**markets, **observation_inputs}
+        if hypothetical_result and scenario_markets:
+            markets = {**markets, **scenario_markets}
         graph = research_graph(
             run_id, list(unique.values()), debate, forecasts, markets, paper, baseline.company.symbol,
             link_allocation=market_revision is None or allocation_recomputed,
@@ -859,6 +877,11 @@ class Desk:
                                for key in hypothetical_result.evidence_ids)
             graph.edges.append(GraphEdge(source=hypothetical_result.baseline_id, target=hypothetical_result.id,
                                          relation="statistical baseline"))
+            graph.edges.extend(
+                GraphEdge(source=market_node_id(series), target=hypothetical_result.id,
+                          relation="scenario market input")
+                for series in (scenario_markets or {}).values()
+            )
         if observation:
             observation_id = f"policy-observed:{run_id}"
             graph.nodes.append(GraphNode(id=observation_id, kind="claim", label="Observed policy-date market window"))

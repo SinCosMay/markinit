@@ -154,3 +154,12 @@ def test_published_form_projected_into_atomic_scope(source, claim, expected):
 def test_financial_headline_preserves_material_scope(claim, expected):
     source = "Reliance Industries Limited consolidated net profit grew by 12% year-on-year in Q2 FY2027."
     assert citation_entailment(source, claim) == expected
+
+
+def test_issuer_disclosure_headline_not_underlying_claim():
+    from markinit.claims import citation_entailment
+
+    passage = "Tata Consultancy Services Limited has informed the Exchange regarding 'Press Release-HFS Research ranks TCS as a leader in agentic application management services'."
+    assert citation_entailment(passage, "TCS notified the exchange about Press Release-HFS Research ranks TCS as a leader in agentic application management services.") == "entailed"
+    assert citation_entailment(passage, "TCS is a leader in agentic application management services.") != "entailed"
+    assert citation_entailment(passage, "Infosys notified the exchange about Press Release-HFS Research ranks TCS as a leader in agentic application management services.") != "entailed"
