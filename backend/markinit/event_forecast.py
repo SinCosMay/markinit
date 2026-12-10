@@ -8,6 +8,7 @@ from statistics import mean, stdev
 from zoneinfo import ZoneInfo
 
 from .claims import extract_claims
+from .connectors import archived_policy_change
 from .contracts import (
     Company,
     EventConditionedForecast,
@@ -17,18 +18,32 @@ from .contracts import (
     PolicyMarketObservation,
     Portfolio,
 )
-from .quant import forecast, validated_prices
+from .policy_model import (
+    MAX_ADJUSTMENT,
+    MIN_SCORED,
+    adjustment_interval,
+    chronological_scores,
+    fit_policy,
+    policy_windows,
+    revised_probability,
+    sparse_policy_validated,
+)
+from .quant import validated_prices
 
 _IST = ZoneInfo("Asia/Kolkata")
 _MIN_ANALOGUES = 8
-_MAX_ADJUSTMENT = 0.04
 
 
 def repo_change(item: Evidence) -> tuple[date, float] | None:
     if (item.status != "verified" or item.kind != "regulator" or not item.published_at
-            or "connector:rbi-policy" not in item.flags):
+            or not item.source_url or item.source_url.host not in {"www.rbi.org.in", "rbi.org.in"}):
         return None
     day = item.published_at.astimezone(_IST).date()
+    if "connector:rbi-policy-history" in item.flags:
+        move = archived_policy_change(str(item.source_url), day, item.passage)
+        return (day, move) if move is not None else None
+    if "connector:rbi-policy" not in item.flags:
+        return None
     moves = {float(atom.value * 100) for atom in extract_claims(item.passage)
              if atom.scope[:3] == ("policy-rate-change-pp", "rbi", "repo rate")}
     if len(moves) != 1:
@@ -69,11 +84,7 @@ def condition_on_policy(
     company: Company, statistical: Forecast, stock: MarketSeries | None, benchmark: MarketSeries | None,
     decision: Evidence, historical: list[Evidence], paper: Portfolio,
 ) -> tuple[EventConditionedForecast | None, str]:
-    """Estimate the signed proportion-of-wins residual after comparable moves.
-
-    Every response interval ends before the new decision and does not overlap
-    another selected interval. Each historical baseline sees only earlier data.
-    """
+    """Condition on completed, non-overlapping RBI windows before the new decision."""
     observed = repo_change(decision)
     if observed is None:
         return None, "No independently verified signed RBI repo-rate change was available for conditioning."
@@ -86,65 +97,75 @@ def condition_on_policy(
     if (event_day - statistical.as_of).days > 7:
         return None, "The pre-event market snapshot is too old for event conditioning."
 
-    stock_prices, _ = validated_prices(stock)
-    benchmark_prices, _ = validated_prices(benchmark)
-    days = sorted(day for day in stock_prices.keys() & benchmark_prices.keys() if day <= statistical.as_of)
     analogues: dict[date, tuple[float, Evidence]] = {}
     disputed: set[date] = set()
-    for item in historical:
-        if (previous := repo_change(item)) and previous[0] < event_day:
-            day, move = previous
-            if day in analogues and analogues[day][0] != move:
-                disputed.add(day)
-            analogues[day] = (move, item)
+    for item in sorted(historical, key=lambda item: item.id):
+        previous = repo_change(item)
+        if previous is None or previous[0] > event_day:
+            continue
+        day, move = previous
+        if day == event_day:
+            if move != change:
+                return None, "Independently retrieved RBI decisions disagree on the signed change."
+            continue
+        if day in analogues and analogues[day][0] != move:
+            disputed.add(day)
+        analogues.setdefault(day, (move, item))
 
-    residuals = []
-    relative_moves = []
-    supporting = [decision.id]
-    last_end = -1
-    for day, (move, item) in sorted(analogues.items()):
-        if day in disputed or move * change <= 0 or abs(move - change) > 25:
-            continue
-        start = bisect_left(days, day) - 1
-        end = start + statistical.horizon_sessions
-        if start < 0 or start < last_end or end >= len(days):
-            continue
-        anchor = days[start]
-        past_stock = stock.model_copy(update={"bars": [bar for bar in stock.bars if bar.date <= anchor]})
-        past_benchmark = benchmark.model_copy(update={"bars": [bar for bar in benchmark.bars if bar.date <= anchor]})
-        prior = forecast(company.symbol, past_stock, past_benchmark, horizon=statistical.horizon_sessions)
-        if prior.probability is None:
-            continue
-        last_end = end
-        right = days[end]
-        relative_move = (stock_prices[right] / stock_prices[anchor]
-                         - benchmark_prices[right] / benchmark_prices[anchor])
-        relative_moves.append(relative_move)
-        residuals.append(float(relative_move > 1e-12) - prior.probability)
-        supporting.append(item.id)
-    count = len(residuals)
-    if count < _MIN_ANALOGUES:
-        return None, f"Found {count} comparable completed policy windows. At least {_MIN_ANALOGUES} are needed."
-
-    effect = mean(residuals)
-    # A conservative small-sample screen. It is not a test of surprise or causality.
-    radius = 2.4 * stdev(residuals) / sqrt(count)
-    interval = (effect - radius, effect + radius)
-    if interval[0] <= 0 <= interval[1]:
-        return None, "Historical analogue uncertainty spans zero. The statistical probability is retained."
-    toward_zero = interval[0] if effect > 0 else interval[1]
-    shift = max(-_MAX_ADJUSTMENT, min(_MAX_ADJUSTMENT, toward_zero * count / (count + 20)))
-    revised = min(0.99, max(0.01, statistical.probability + shift))
-    # Keep the direction and bound even for near-degenerate baseline probabilities.
-    revised = max(statistical.probability, revised) if shift > 0 else min(statistical.probability, revised)
-    if revised == statistical.probability:
+    available = {day: move for day, (move, _) in analogues.items() if day not in disputed}
+    comparable = {day: move for day, move in available.items() if move * change > 0 and abs(move - change) <= 25}
+    window_options = {"as_of": statistical.as_of, "horizon": statistical.horizon_sessions}
+    same_direction = policy_windows(stock, benchmark, comparable, **window_options)
+    base = statistical.probability
+    if len(same_direction) >= _MIN_ANALOGUES:
+        selected = same_direction
+        residuals = [row.outcome - row.baseline for row in selected]
+        effect = mean(residuals)
+        radius = 2.4 * stdev(residuals) / sqrt(len(selected))
+        interval = (effect - radius, effect + radius)
+        if interval[0] <= 0 <= interval[1]:
+            return None, "Historical analogue uncertainty spans zero. The statistical probability is retained."
+        toward_zero = interval[0] if effect > 0 else interval[1]
+        shift = max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, toward_zero * len(selected) / (len(selected) + 20)))
+        revised = max(base, min(0.99, base + shift)) if shift > 0 else min(base, max(0.01, base + shift))
+        version = []
+        note = "A bounded event-conditioned comparison was derived from comparable prior RBI decisions."
+    else:
+        if statistical.horizon_sessions != 20 or not 0 < base < 1:
+            return None, "The sparse RBI model requires a 20-session statistical forecast."
+        selected = policy_windows(stock, benchmark, available, **window_options)
+        if sum(row.decision in comparable for row in selected) < 2:
+            return None, "The sparse RBI model requires two prior windows with a comparable signed change."
+        scores = chronological_scores(selected)
+        if len(scores) < MIN_SCORED:
+            return None, f"Found {len(scores)} chronological RBI validation windows. At least {MIN_SCORED} are needed."
+        if not sparse_policy_validated(scores):
+            return None, "The sparse RBI model did not improve reliably on the statistical and 50% baselines."
+        slope, error = fit_policy(selected)
+        if any(slope * fit_policy(selected[:index] + selected[index + 1:])[0] <= 0 for index in range(len(selected))):
+            return None, "The direction of the fitted RBI effect changes when one prior decision is excluded."
+        revised = revised_probability(base, change, slope)
+        interval = adjustment_interval(base, change, slope, error)
+        baseline_brier = mean(row.baseline_loss for row in scores)
+        model_brier = mean(row.candidate_loss for row in scores)
+        version = ["signed-ridge-v1"]
+        note = (f"Sparse RBI comparison uses {len(selected)} completed decisions. "
+                f"On {len(scores)} chronological decisions, the Brier score was {model_brier:.4f} "
+                f"versus {baseline_brier:.4f} for the statistical forecast and 0.2500 for fixed 50%. "
+                f"The approximate 95% probability-change interval before the cap is "
+                f"{100 * interval[0]:+.1f} to {100 * interval[1]:+.1f} percentage points. "
+                "The estimate uses realized rate changes and has substantial small-sample uncertainty.")
+    if revised == base:
         return None, "The event estimate stays at the statistical probability after applying the bounds."
-    tail = min(0, sorted(relative_moves)[(count - 1) // 4] * 100)
+    count = len(selected)
+    relative_moves = sorted(row.relative_move for row in selected if row.decision in comparable)
+    supporting = [decision.id, *(analogues[row.decision][1].id for row in selected)]
+    tail = min(0, relative_moves[(len(relative_moves) - 1) // 4] * 100)
     weight = sum(position.weight for position in paper.positions if position.symbol == company.symbol)
-    identifier = sha256("|".join([statistical.id, *supporting]).encode()).hexdigest()
+    identifier = sha256("|".join([*version, statistical.id, *supporting]).encode()).hexdigest()
     return EventConditionedForecast(
         id=f"policy-conditioned:{identifier[:32]}", baseline_id=statistical.id, evidence_ids=supporting,
         sector=company.sector, rate_change_bps=change, historical_events=count,
-        probability=revised, adjustment=revised - statistical.probability, residual_interval=interval,
+        probability=revised, adjustment=revised - base, residual_interval=interval,
         focus_relative_stress_pct=tail, portfolio_relative_stress_pct=weight * tail,
-    ), "A bounded event-conditioned comparison was derived from comparable prior RBI decisions."
+    ), note
