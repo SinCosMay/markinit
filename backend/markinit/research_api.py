@@ -18,13 +18,14 @@ from pydantic import Field
 
 from .cloud_runs import execute as execute_cloud
 from .cloud_runs import run_slot
-from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest
+from .contracts import CompanyResearch, Contract, RunEvent, ShockRequest, utcnow
 from .desk import Desk
 from .inference_budget import live_inference_disabled
 from .market_input import (
     MarketInput,
+    expected_market_session,
     public_market_enabled,
-    public_snapshot_info,
+    snapshot_bundle_info,
     snapshot_dir,
 )
 from .universe import COMPANIES
@@ -102,6 +103,7 @@ def health(request: Request):
     available = {provider["id"] for provider in profiles["providers"] if provider["connected"]}
     return {
         "status": "ok", "mode": "paper", "version": request.app.version,
+        "public_deployment": os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1",
         "application_commit": desk(request).release,
         "frontier_configured": not live_inference_disabled() and any(
             choice and choice["provider"] in available for choice in selected
@@ -114,8 +116,14 @@ def companies():
 
 
 @router.get("/api/market/version")
-def market_version():
-    return public_snapshot_info()
+async def market_version():
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
+        return None
+    expected = expected_market_session(utcnow())
+    market, session = await MarketInput().approved_bundle(expected)
+    if session is None:
+        return None
+    return {**snapshot_bundle_info(market), "expected_session": expected}
 
 
 @router.get("/api/market/latest/{symbol}")

@@ -8,13 +8,13 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { errorMessage, startResearch, startShock, useCompanies, useResource, useRun } from './api'
 import type { Company, CompanyResearch, ShockRequest, ShockResult } from './contracts'
 import AuditView from './AuditView'
-import { ActivityPanel, DebateView } from './DebateView'
+import { ActivityPanel, DebateView, DebateMethodNote } from './DebateView'
 import EvidenceView, { withheld } from './EvidenceView'
 import ForecastView from './ForecastView'
 import MarketChart from './MarketChart'
 import PortfolioView from './PortfolioView'
 import ShockView from './ShockView'
-import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, date, percent, timestamp } from './ui'
+import { Badge, Empty, Loading, Metric, Notice, Panel, RefList, date, percent, timestamp } from './ui'
 
 const pages = {
   research: { nav: 'Overview', title: 'Overview', description: 'Forecast summary, price history, and thesis synthesis for this session.', icon: ChartNoAxesCombined },
@@ -72,14 +72,14 @@ function followLink(event: MouseEvent<HTMLAnchorElement>, action: () => void) {
 }
 
 function deriveStatus({
-  hasError, pending, connection, displayRun, recordedReplay, mode,
+  hasError, pending, connection, displayRun, recordedReplay, reused,
 }: {
   hasError: boolean
   pending: boolean
   connection: string
   displayRun: CompanyResearch | ShockResult | null
   recordedReplay: boolean
-  mode?: 'frontier' | 'mixed' | 'deterministic' | 'replayed'
+  reused: boolean
 }): { value: string; label: string } {
   if (hasError) return { value: 'failed', label: 'Error' }
   if (pending) {
@@ -87,17 +87,9 @@ function deriveStatus({
     if (connection === 'reconnecting') return { value: 'degraded', label: 'Reconnecting' }
     return { value: 'running', label: 'Running' }
   }
-  if (displayRun && recordedReplay) {
-    if (mode === 'mixed') return { value: 'mixed', label: 'Recorded · Mixed' }
-    if (mode === 'deterministic') return { value: 'deterministic', label: 'Recorded · Deterministic' }
-    return { value: 'replay', label: 'Recorded' }
-  }
-  if (displayRun && !recordedReplay) {
-    if (mode === 'frontier') return { value: 'live', label: 'Live' }
-    if (mode === 'mixed') return { value: 'mixed', label: 'Mixed' }
-    if (mode === 'deterministic') return { value: 'deterministic', label: 'Deterministic' }
-    return { value: 'replay', label: 'Recorded' }
-  }
+  if (displayRun && reused) return { value: 'replay', label: 'Matching analysis reused' }
+  if (displayRun && recordedReplay) return { value: 'replay', label: 'Saved analysis' }
+  if (displayRun) return { value: 'complete', label: 'Analysis complete' }
   return { value: 'paper', label: 'Paper research' }
 }
 
@@ -178,13 +170,17 @@ function SidebarContent({
   </>
 }
 
-function Overview({ company, research, pending, failed, events, connection, go, openEvidence }: {
+type MarketVersion = { session: string; expected_session: string }
+
+function Overview({ company, research, pending, failed, events, connection, runSelected, marketVersion, go, openEvidence }: {
   company: Company | undefined
   research: CompanyResearch | null
   pending: boolean
   failed: boolean
   events: ReturnType<typeof useRun<CompanyResearch>>['events']
   connection: string
+  runSelected: boolean
+  marketVersion?: MarketVersion | null
   go: (page: Page) => void
   openEvidence: (id: string) => void
 }) {
@@ -193,6 +189,7 @@ function Overview({ company, research, pending, failed, events, connection, go, 
   const verified = research?.evidence.filter((item) => item.status === 'verified').length
   const held = research?.evidence.filter(withheld).length
   const thesis = research?.debate.thesis
+  const closeDate = forecast?.as_of === '0001-01-01' ? undefined : forecast?.as_of
   const [summary, ...sourcePassages] = thesis?.summary.split(
     /\n(?=Verified (?:source|passage) |Attributed source excerpt )/,
   ) ?? []
@@ -204,8 +201,7 @@ function Overview({ company, research, pending, failed, events, connection, go, 
           <div className="lead-copy">
             <div className="lead-eyebrow">
               <span>Forecast summary</span>
-              {forecast?.as_of && <span>As of <time dateTime={forecast.as_of}>{date(forecast.as_of)}</time></span>}
-              {thesis && <InferenceBadge mode={thesis.mode} />}
+              {closeDate && <span>As of <time dateTime={closeDate}>{date(closeDate)}</time></span>}
             </div>
             <h2 id="forecast-lead-heading" className="lead-headline">
               {forecast && forecast.probability !== null ? (
@@ -218,7 +214,7 @@ function Overview({ company, research, pending, failed, events, connection, go, 
               ) : pending ? (
                 <span className="lead-verb">Gathering market data and evidence for forecast…</span>
               ) : (
-                <span className="lead-verb">Awaiting a completed run with sufficient market history</span>
+                <span className="lead-verb">{research ? 'Forecast unavailable with the recorded market data' : 'Awaiting a completed run with sufficient market history'}</span>
               )}
             </h2>
             {forecast?.interval && (
@@ -226,6 +222,13 @@ function Overview({ company, research, pending, failed, events, connection, go, 
                 Estimated interval {forecast.interval.map(percent).join(' – ')} · {forecast.samples} historical samples · Educational paper research
               </p>
             )}
+            {research && marketVersion === null && <p className="muted">A complete approved market bundle is unavailable.</p>}
+            {research && marketVersion && <p className="muted">
+              {closeDate === marketVersion.session
+                ? 'Uses the latest published approved close.'
+                : `Latest published approved close: ${date(marketVersion.session)}.`}
+              {marketVersion.session < marketVersion.expected_session && ` Awaiting approved closes for ${date(marketVersion.expected_session)}.`}
+            </p>}
           </div>
           <div className="lead-actions">
             <button className="button secondary" type="button" onClick={() => go('debate')}>
@@ -241,6 +244,7 @@ function Overview({ company, research, pending, failed, events, connection, go, 
           {thesis ? (
             <>
               <p className="thesis-body">{summary}</p>
+              <DebateMethodNote mode={thesis.mode} events={events} />
               {sourcePassages.length > 0 && <details className="expandable">
                 <summary>Quoted passages in the judgment</summary>
                 <p className="thesis-body">{sourcePassages.join('\n')}</p>
@@ -281,7 +285,8 @@ function Overview({ company, research, pending, failed, events, connection, go, 
       </section>
 
       <div className="overview-grid">
-        <MarketChart market={research?.market ?? null} pending={pending} symbol={company?.symbol} />
+        <MarketChart market={research?.market ?? null} pending={pending} symbol={company?.symbol}
+          showPublished={!runSelected && !pending && !failed} />
         <ActivityPanel events={events} pending={pending} connection={connection} open={() => go('audit')} />
       </div>
 
@@ -299,8 +304,9 @@ function Overview({ company, research, pending, failed, events, connection, go, 
 export default function App() {
   const [location, setLocation] = useState(readLocation)
   const [startedRuns, setStartedRuns] = useState<ReadonlySet<string>>(() => new Set())
+  const [reusedRuns, setReusedRuns] = useState<ReadonlySet<string>>(() => new Set())
   const [choice, setChoice] = useState('')
-  const [refresh, setRefresh] = useState(false)
+  const [refreshChoice, setRefreshChoice] = useState<boolean>()
   const [sending, setSending] = useState(false)
   const [postingShock, setPostingShock] = useState(false)
   const [submitError, setSubmitError] = useState('')
@@ -310,7 +316,9 @@ export default function App() {
   const drawerClose = useRef<HTMLButtonElement>(null)
   const main = useRef<HTMLElement>(null)
   const universe = useCompanies()
-  const health = useResource<{ status: string }>('health')
+  const health = useResource<{ status: string; public_deployment: boolean }>('health')
+  const refresh = refreshChoice ?? health.data?.public_deployment ?? true
+  const marketVersion = useResource<MarketVersion | null>(health.data?.public_deployment ? 'market/version' : null)
   const recorded = useResource<{ run_id: string; symbol: string; executed_at: string } | null>(
     !location.run && !location.shock && location.page === 'research'
       ? 'recorded' + (location.symbol ? '?symbol=' + encodeURIComponent(location.symbol) : '') : null,
@@ -400,6 +408,8 @@ export default function App() {
     try {
       const { run_id, replayed } = await startResearch(selected, refresh)
       if (!replayed) setStartedRuns((runs) => new Set(runs).add(run_id))
+      if (refresh && replayed) setReusedRuns((runs) => new Set(runs).add(run_id))
+      marketVersion.reload()
       const resetShock = run_id !== location.run ? { shock: null } : {}
       navigate({ run: run_id, ...resetShock, symbol: selected, page: 'research', scope: 'research', citation: null })
       setChoice('')
@@ -429,7 +439,6 @@ export default function App() {
   const pagePending = page === 'shocks' ? shock.pending : page === 'evidence' || page === 'audit' ? scopedRun.pending : research.pending
   const displayRun = page === 'shocks' ? shock.result ?? research.result : errorRun.result
   const replayRun = displayRun && ('run_id' in displayRun ? displayRun.run_id : displayRun.id)
-  const recordedMode = displayRun && ('debate' in displayRun ? displayRun.debate.thesis.mode : displayRun.revised_thesis.mode)
   const recordedAt = displayRun && ('provenance' in displayRun ? displayRun.provenance?.created_at : (displayRun === shock.result ? shock.events : research.events)[0]?.at)
   const recordedReplay = !!replayRun && !startedRuns.has(replayRun)
   const service = health.data?.status === 'ok' ? 'Online' : health.error || health.data ? 'Unavailable' : 'Checking'
@@ -440,7 +449,7 @@ export default function App() {
     connection: errorRun.connection,
     displayRun,
     recordedReplay,
-    mode: recordedMode ?? undefined,
+    reused: !!replayRun && reusedRuns.has(replayRun),
   })
 
   function browseCompany(targetSymbol: string) {
@@ -457,6 +466,7 @@ export default function App() {
   const view = {
     research: <Overview company={company} research={research.result} pending={research.pending}
       failed={research.state === 'failed' || !!research.error}
+      runSelected={!!location.run} marketVersion={marketVersion.data}
       events={research.events} connection={research.connection} go={(target) => go(target)} openEvidence={openEvidence} />,
     forecasts: <ForecastView forecast={research.result?.forecast} history={research.result?.forecast_history ?? []} pending={research.pending} />,
     debate: <DebateView debate={research.result?.debate} events={research.events} pending={research.pending} openEvidence={openEvidence}
@@ -519,10 +529,12 @@ export default function App() {
               </label>
             </div>
             {recordedReplay && recordedAt && (
-              <span className="topbar-meta muted">Recorded {timestamp(recordedAt)}</span>
+              <span className="topbar-meta muted">Saved {timestamp(recordedAt)}</span>
             )}
           </div>
-          <Badge value={statusPill.value} label={statusPill.label} />
+          {displayRun && !hasRunError && !pagePending && !sending && !postingShock
+            ? <span className="topbar-result muted">{statusPill.label}</span>
+            : <Badge value={statusPill.value} label={statusPill.label} />}
         </header>
 
         <main ref={main} id="main-content" className="main" tabIndex={-1}>
@@ -544,13 +556,13 @@ export default function App() {
                 </button>
                 <form className="research-form" id="research-form" onSubmit={runResearch}>
                   <label className="checkbox-label refresh-toggle">
-                    <input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} />
+                    <input type="checkbox" checked={refresh} onChange={(event) => setRefreshChoice(event.target.checked)} />
                     <RotateCw size={13} aria-hidden="true" />
-                    <span>Refresh data</span>
+                    <span>Require fresh data</span>
                   </label>
                   <button className="button primary" type="submit" disabled={!selected || sending || postingShock || research.pending}>
                     {sending || research.pending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                    {sending || research.pending ? 'Running…' : 'Run research'}
+                    {sending || research.pending ? 'Running…' : refresh ? 'Run fresh research' : 'Run research'}
                   </button>
                 </form>
               </div>

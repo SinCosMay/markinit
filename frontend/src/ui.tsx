@@ -32,10 +32,6 @@ export const inferenceMode = {
   replayed: 'Recorded replay',
 } as const
 
-export function InferenceBadge({ mode }: { mode: keyof typeof inferenceMode }) {
-  return <Badge value={mode} label={inferenceMode[mode]} />
-}
-
 export function Panel({ title, detail, action, children, className = '', id }: {
   title: string
   detail?: string

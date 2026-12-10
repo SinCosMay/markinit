@@ -50,7 +50,12 @@ from .free_inference import approved_project, free_only
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
 from .inference_budget import InferenceBudget, live_inference_disabled
 from .judge_recovery import RecoveryRejected, recover_judgment
-from .market_input import MarketInput, benchmark_symbol, public_market_enabled
+from .market_input import (
+    MarketInput,
+    benchmark_symbol,
+    expected_market_session,
+    public_market_enabled,
+)
 from .policy_scenario import rate_move
 from .policy_scenario import scenario as policy_scenario
 from .quant import forecast, portfolio, validated_prices
@@ -61,6 +66,10 @@ from .universe import COMPANIES
 log = logging.getLogger(__name__)
 INVALID = {"contradicted", "withdrawn", "quarantined", "unverified"}
 AgentEvent = Callable[[RunEvent], Awaitable[None]]
+
+
+class MarketRefreshUnavailable(LookupError):
+    pass
 
 
 @lru_cache(maxsize=1)
@@ -130,6 +139,9 @@ class Desk:
                 stage="run", actor="desk", state="failed", message="Run exceeded its execution budget."
             ))
             self.store.state(run_id, "failed", "Run exceeded its execution budget.")
+        except MarketRefreshUnavailable as exc:
+            self.store.event(run_id, RunEvent(stage="market", actor="desk", state="failed", message=str(exc)))
+            self.store.state(run_id, "failed", str(exc))
         except Exception:
             log.exception("Run %s failed", run_id)
             self.store.event(run_id, RunEvent(
@@ -145,7 +157,11 @@ class Desk:
 
     async def _download_market(self, symbol: str) -> MarketSeries:
         async with asyncio.timeout(24):
-            series = await self._market_input.get(symbol) or await connectors.fetch_market(symbol)
+            series = await self._market_input.get(symbol)
+            if series is None:
+                if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1":
+                    raise LookupError("No approved public market history is available")
+                series = await connectors.fetch_market(symbol)
         if series.symbol != symbol or not series.bars:
             raise ValueError("Market provider returned an invalid or empty series")
         self._market_cache[symbol] = (monotonic(), series)
@@ -170,6 +186,8 @@ class Desk:
         try:
             return await asyncio.shield(self._market_tasks[symbol])
         except (TimeoutError, OSError, LookupError, ValueError, connectors.ConnectorUnavailable):
+            if refresh:
+                raise
             stored = cached[1] if cached else self.store.latest_market(symbol)
             if stored is None or (utcnow() - stored.retrieved_at).total_seconds() > 10 * 86_400:
                 raise
@@ -355,23 +373,44 @@ class Desk:
         ))
         benchmark = benchmark_symbol()
         symbols = [*COMPANIES, benchmark]
-        (documents, warnings), market_results = await asyncio.gather(
-            self.documents(company),
-            asyncio.gather(*(self.market(ticker, refresh) for ticker in symbols), return_exceptions=True),
-        )
-        market = {}
-        for ticker, result in zip(symbols, market_results, strict=True):
-            if isinstance(result, MarketSeries):
-                market[ticker] = result
-                if ticker in (symbol, benchmark):
-                    age = (utcnow().date() - max(bar.date for bar in result.bars)).days
-                    if age > 4:
-                        warnings.append(f"{ticker} last available close is {age} calendar days old.")
-                    if (utcnow() - result.retrieved_at).total_seconds() > 1800:
-                        warnings.append(f"{ticker} uses a retained market snapshot retrieved "
-                                        f"{result.retrieved_at.isoformat()}.")
-            elif ticker in (symbol, benchmark):
-                warnings.append(f"{ticker} market history is unavailable from the configured source.")
+        expected = expected_market_session(utcnow()) if refresh and os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") == "1" else None
+        if expected is not None:
+            market, session = await self._market_input.approved_bundle(expected)
+            if session != expected:
+                raise MarketRefreshUnavailable(
+                    f"Fresh research requires a complete approved market bundle for {expected.isoformat()}. "
+                    "Those closing prices are unavailable. Saved research remains available."
+                )
+        else:
+            (documents, warnings), market_results = await asyncio.gather(
+                self.documents(company),
+                asyncio.gather(*(self.market(ticker, refresh) for ticker in symbols), return_exceptions=True),
+            )
+            market = {
+                ticker: result for ticker, result in zip(symbols, market_results, strict=True)
+                if isinstance(result, MarketSeries)
+            }
+            for ticker in (symbol, benchmark):
+                if (series := market.get(ticker)) is None:
+                    warnings.append(f"{ticker} market history is unavailable from the configured source.")
+                    continue
+                age = (utcnow().date() - max(bar.date for bar in series.bars)).days
+                if age > 4:
+                    warnings.append(f"{ticker} last available close is {age} calendar days old.")
+                if (utcnow() - series.retrieved_at).total_seconds() > 1800:
+                    warnings.append(f"{ticker} uses a market snapshot retrieved {series.retrieved_at.isoformat()}.")
+        forecasts = {
+            ticker: forecast(ticker, market.get(ticker), market.get(benchmark))
+            for ticker in COMPANIES
+        }
+        current = forecasts[symbol]
+        if expected is not None:
+            if current.probability is None:
+                raise MarketRefreshUnavailable(
+                    f"The approved close for {expected.isoformat()} has insufficient price history "
+                    f"for a {symbol} forecast. Saved research remains available."
+                )
+            documents, warnings = await self.documents(company)
         async with self.lineage_transaction():
             batch = assess(documents, self.store.canonical())
             invalidated = self._publish_canonical(run_id, [*batch.evidence, *batch.changed])
@@ -386,11 +425,6 @@ class Desk:
             message=f"{sum(item.status == 'verified' for item in admitted)} verified passages, "
                     f"{sum(item.status != 'verified' for item in admitted)} held for review.",
         ))
-        forecasts = {
-            ticker: forecast(ticker, market.get(ticker), market.get(benchmark))
-            for ticker in COMPANIES
-        }
-        current = forecasts[symbol]
         reuse = bool(self.store.postgres and self.settings and not self.settings.editable)
         await emit(RunEvent(
             stage="forecast", actor="quant", state="complete" if current.probability is not None else "degraded",
@@ -399,6 +433,8 @@ class Desk:
         ))
         for attempt in range(2):
             fingerprint = self.research_fingerprint(symbol, admitted, market) if reuse else None
+            # A refresh skips retained inputs and stage caches. An identical
+            # completed analysis can still be reused after validating inputs.
             if fingerprint and (previous := self.store.cached_research(fingerprint)):
                 self.store.remember_replay(run_id, previous)
                 await emit(RunEvent(

@@ -1,13 +1,14 @@
 import asyncio
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from markinit import connectors, debate
 from markinit.api import create_app
-from markinit.contracts import Bar, MarketSeries, utcnow
-from markinit.market_input import MarketInput, benchmark_symbol
+from markinit.contracts import Bar, Debate, MarketSeries, Thesis, utcnow
+from markinit.desk import Desk
+from markinit.market_input import MarketInput, benchmark_symbol, expected_market_session
 from markinit.store import Store
 from markinit.universe import BENCHMARK
 
@@ -257,9 +258,7 @@ def test_serverless_initializes_without_lifespan_and_routes_static_separately(mo
     assert "Hidden outside static root." not in result.text
 
 
-def test_shared_market_refresh_reuses_fresh_archive_and_rejects_aged_series(monkeypatch, tmp_path):
-    from datetime import timedelta
-
+def test_shared_market_refresh_never_reuses_retained_prices_on_failure(monkeypatch, tmp_path):
     from markinit import desk as runtime
 
     monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
@@ -288,15 +287,97 @@ def test_shared_market_refresh_reuses_fresh_archive_and_rejects_aged_series(monk
         assert await asyncio.gather(left, right) == [prices, prices]
         assert await engine.market("RELIANCE", False) == prices
         assert calls == ["RELIANCE"]
-        # The failed refresh can use the last valid series while it is still recent.
-        assert await engine.market("RELIANCE", True) == prices
-        monkeypatch.setattr(runtime, "utcnow", lambda: prices.retrieved_at + timedelta(days=11))
         with pytest.raises(ValueError, match="invalid or empty series"):
             await engine.market("RELIANCE", True)
-        assert calls == ["RELIANCE"] * 3
+        monkeypatch.setattr(runtime, "monotonic", lambda: engine._market_cache["RELIANCE"][0] + 901)
+        assert await engine.market("RELIANCE", False) == prices
+        monkeypatch.setattr(runtime, "utcnow", lambda: prices.retrieved_at + timedelta(days=11))
+        with pytest.raises(ValueError, match="invalid or empty series"):
+            await engine.market("RELIANCE", False)
+        assert calls == ["RELIANCE"] * 4
         await engine.close()
 
     asyncio.run(calculate())
+
+
+@pytest.mark.parametrize(("instant", "session"), [
+    ("2026-12-10T11:59:59", "2026-12-09"),
+    ("2026-12-10T12:00:00", "2026-12-10"),
+    ("2026-12-13T12:00:00", "2026-12-11"),
+    ("2026-12-14T11:59:59", "2026-12-11"),
+])
+def test_expected_market_session_uses_indian_publishing_cutoff(instant, session):
+    now = datetime.fromisoformat(instant).replace(tzinfo=UTC)
+    assert expected_market_session(now) == date.fromisoformat(session)
+
+
+def test_fresh_research_requires_current_complete_prices_and_keeps_homepage_archive(
+    monkeypatch, tmp_path, approved_market,
+):
+    directory, publish = approved_market
+    saved_session = date(2026, 12, 9)
+    latest_session = "2026-12-10"
+    attempted = []
+
+    async def documents(self, company):
+        attempted.append("evidence")
+        return [], []
+
+    async def debate_fixture(self, company, evidence, forecast, emit, **kwargs):
+        attempted.append(forecast.as_of.isoformat())
+        return Debate(arguments=[], thesis=Thesis(
+            mode="frontier" if forecast.as_of == saved_session else "deterministic",
+            summary="Fixture", explanation_en="", explanation_hi="",
+        ))
+
+    async def unexpected_market(*args, **kwargs):
+        pytest.fail("Public research attempted to fetch Yahoo directly")
+
+    monkeypatch.setattr(connectors, "fetch_market", unexpected_market)
+    monkeypatch.setattr(Desk, "documents", documents)
+    monkeypatch.setattr(Desk, "debate", debate_fixture)
+    publish(saved_session)
+    with TestClient(create_app(str(tmp_path / "fresh.sqlite"))) as client:
+        def research(refresh):
+            created = client.post("/api/research", json={"symbol": "TCS", "refresh": refresh}).raise_for_status().json()
+            path = f"/api/research/{created['run_id']}"
+            assert "event: done" in client.get(path + "/events").raise_for_status().text
+            return created, client.get(path).raise_for_status().json()
+
+        archived, archive_payload = research(False)
+        assert archive_payload["result"]["forecast"]["as_of"] == str(saved_session)
+        assert client.get("/api/market/version").json()["expected_session"] == latest_session
+
+        def assert_rejected():
+            created, failed = research(True)
+            assert created["run_id"] != archived["run_id"] and not created["replayed"]
+            assert failed["state"] == "failed" and failed["result"] is None
+            assert latest_session in failed["error"]
+            assert attempted == ["evidence", str(saved_session)]
+
+        assert_rejected()  # An approved but outdated bundle and a retained archive both exist.
+        publish()
+        unrelated = directory / "INFY.json"
+        current_file = unrelated.read_bytes()
+        series = MarketSeries.model_validate_json(current_file)
+        unrelated.unlink()
+        assert client.get("/api/market/version").json() is None
+        assert_rejected()
+        unrelated.write_text(series.model_copy(update={"bars": series.bars[:-1]}).model_dump_json())
+        assert_rejected()
+        unrelated.write_text(series.model_copy(update={
+            "incomplete_sessions": [date.fromisoformat(latest_session)],
+        }).model_dump_json())
+        assert_rejected()
+        unrelated.write_bytes(current_file)
+
+        latest, result = research(True)
+        assert latest["run_id"] != archived["run_id"] and not latest["replayed"]
+        assert result["result"]["forecast"]["as_of"] == latest_session
+        assert result["result"]["forecast"]["probability"] is not None
+        assert attempted == ["evidence", str(saved_session), "evidence", latest_session]
+        assert client.get("/api/recorded").json()["run_id"] == archived["run_id"]
+        assert client.get(f"/api/research/{archived['run_id']}").json() == archive_payload
 
 
 def test_revoking_public_snapshot_scope_hides_priced_runs_and_market_graph_nodes(monkeypatch, tmp_path):

@@ -198,6 +198,7 @@ export interface InferenceTrace {
   source: 'live' | 'cache' | 'fallback'
   provider: string | null
   model: string | null
+  response_model?: string | null
   latency_ms: number | null
   input_tokens: number | null
   output_tokens: number | null

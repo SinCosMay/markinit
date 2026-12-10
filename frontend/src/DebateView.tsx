@@ -2,7 +2,7 @@ import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck
 import { useEffect, useRef, useState } from 'react'
 import { useResource } from './api'
 import type { Argument, Debate, InferenceTrace, Role, RunEvent, Thesis } from './contracts'
-import { Badge, Empty, InferenceBadge, Panel, RefList, number, timestamp } from './ui'
+import { Badge, Empty, Panel, RefList, number, timestamp } from './ui'
 
 const roles: Record<Role, { label: string; icon: typeof Bot }> = {
   bull: { label: 'Bull', icon: TrendingUp },
@@ -103,18 +103,30 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
   )
 }
 
-function InferenceDetail({ trace, compact = false, archived = false }: {
+export function DebateMethodNote({ mode, events }: { mode: Thesis['mode']; events: RunEvent[] }) {
+  if (mode === 'frontier') return null
+  const note = {
+    mixed: events.some(event => event.archived_from)
+      ? 'The original analyst responses were reused with a new judgment.'
+      : 'Some stages used cached responses or rules-based analysis. See Audit for stage details.',
+    deterministic: 'This debate used quantitative and evidence rules.',
+    replayed: 'This debate reused validated responses from earlier runs.',
+  }[mode]
+  return <p className="muted">{note}</p>
+}
+
+function InferenceDetail({ trace, archived = false }: {
   trace: InferenceTrace
-  compact?: boolean
   archived?: boolean
 }) {
   const labels = { live: archived ? 'Archived AI response' : 'AI response', cache: 'Cached inference', fallback: 'Deterministic fallback' }
-  const usage = !compact && trace.latency_ms !== null
+  const usage = trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
       ? ` · ${number(trace.input_tokens)} in · ${number(trace.output_tokens)} out` : ''}`
     : null
-  const failure = trace.failure ? trace.failure.replace(/\bprovider\b/gi, 'inference') : null
-  return <p className="muted">{[labels[trace.source], usage, failure].filter(Boolean).join(' · ')}</p>
+  return <p className="muted">{[
+    labels[trace.source], trace.provider, trace.response_model ?? trace.model, usage, trace.failure,
+  ].filter(Boolean).join(' · ')}</p>
 }
 
 export function EventList({ events, compact = false }: { events: RunEvent[]; compact?: boolean }) {
@@ -127,7 +139,7 @@ export function EventList({ events, compact = false }: { events: RunEvent[]; com
           <div>
             <div className="event-head"><strong>{event.actor}</strong><span>{event.stage}</span><Badge value={event.state} /></div>
             <p>{event.message}</p>
-            {event.inference && <InferenceDetail trace={event.inference} compact={compact} archived={Boolean(event.archived_from)} />}
+            {!compact && event.inference && <InferenceDetail trace={event.inference} archived={Boolean(event.archived_from)} />}
             {!compact && event.argument && <code>Argument {event.argument.id}</code>}
           </div>
           <time dateTime={event.at}>{compact ? new Intl.DateTimeFormat('en-IN', {
@@ -156,12 +168,10 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
   voiceRun?: VoiceRun
 }) {
   const liveArguments = new Map<string, Argument>()
-  const execution = new Map<string, RunEvent>()
   events.forEach(event => {
-    const { argument, inference } = event
+    const { argument } = event
     if (!argument) return
     liveArguments.set(argument.id, argument)
-    if (inference) execution.set(argument.id, event)
   })
   const argumentsShown = debate?.arguments ?? [...liveArguments.values()]
   const [role, setRole] = useState<Role | 'all'>('all')
@@ -176,16 +186,9 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
   return (
     <div className="stack">
       {thesis && (
-        <Panel title="Final thesis" action={<InferenceBadge mode={thesis.mode} />}>
-          <p className="muted">{{
-            frontier: 'AI supplied the analyst openings, challenges, and final judgment.',
-            mixed: events.some(event => event.archived_from)
-              ? 'The analyst responses come from the original recording. One fresh judgment used the same evidence and prices.'
-              : 'This debate combined AI responses with cached stages or deterministic logic. The activity log shows each stage.',
-            deterministic: 'The debate used source screening and quantitative rules.',
-            replayed: 'This debate reused validated responses from a prior run.',
-          }[thesis.mode]}</p>
+        <Panel title="Final thesis">
           <p className="thesis-body">{thesis.summary}</p>
+          <DebateMethodNote mode={thesis.mode} events={events} />
           <div className="thesis-meta">
             <div><h3>Supporting evidence</h3><RefList ids={thesis.evidence_ids} open={openEvidence} /></div>
           </div>
@@ -207,14 +210,12 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
         ) : <ol className="argument-list">
           {visible.map((item) => {
             const { label, icon: Icon } = roles[item.role]
-            const event = execution.get(item.id)
             return (
               <li key={item.id} id={argumentAnchor(item.id)} tabIndex={-1}>
                 <span className="role-icon" data-role={item.role}><Icon size={19} aria-hidden="true" /></span>
                 <div className="argument-body">
                   <div className="argument-title"><h3>{label}</h3><span>Round {item.round}</span><Badge value={item.stance} /></div>
                   <code>{item.id}</code>
-                  {event?.inference && <InferenceDetail trace={event.inference} archived={Boolean(event.archived_from)} />}
                   <p>{item.analysis}</p>
                   {!!item.claims?.length && <div className="ref-block"><h4>Evidence-backed statements</h4>
                     {item.claims.map((claim) => <details className="claim-detail" key={claim.id}>

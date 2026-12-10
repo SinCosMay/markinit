@@ -1,12 +1,12 @@
 # PromptWaves final verification
 
-## Recorded-first judging and Free inference
+## Recorded judging experience
 
-The homepage can open [the price-backed HDFC Bank recording](https://markinit.vercel.app/?symbol=HDFCBANK&run=ecdd7a49566b4879b630dedf09a221f0). It is marked as mixed inference. Three openings, two rebuttals and the separate judge returned accepted Gemini 3.1 Flash-Lite responses. The remaining rebuttal used deterministic fallback after schema validation rejected the model response. The seven attempted requests reported 2,705 input tokens, 729 output tokens and 28,231 ms cumulative latency. These are historical provider-reported measurements. Reopening the recording starts no new model request.
+The homepage prioritizes a complete TCS recording with an approved price history. One verified showcase used the December 9, 2026 close and issued a 41.94% estimate of outperforming the benchmark over 20 sessions. It recorded two paper positions, three stress cases and two judgment citations. Opening the recording starts no model requests. [TCS recording](https://markinit.vercel.app/?symbol=TCS&run=ca933c60ce314b4e956b33f6aeb82fd8)
 
-The recording pairs the six accepted model stages with authorized Yahoo Finance closes through December 8, a 46.15% statistical outperformance estimate over 20 sessions, three paper positions, three stress cases and 16 citation references. Yahoo returned a row without a usable closing price on December 9. The chart keeps the most recent complete observation.
+The showcase audit records seven accepted responses across three openings, three rebuttals and the judgment. That run used 2,600 input tokens and 424 output tokens with 8,786 ms cumulative model-call latency. [Showcase audit](https://markinit.vercel.app/api/audit/ca933c60ce314b4e956b33f6aeb82fd8)
 
-The public router requires a verified Free project and supports Groq GPT-OSS 120B and 20B and eligible Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models. Local tests use mocked responses and isolated PostgreSQL. The Free provider credentials and account limits have yet to be verified, so the current release serves recordings and deterministic research. Actual Groq benchmarks, live provider failover and a complete seven-stage price-backed panel remain unverified. [Free provider setup and budget controls](INFERENCE_BUDGETS.md)
+Public inference requires an operator-verified free-tier connection and stays within service, model and account budgets. For each execution, the technical audit records the stages, models and available usage measurements. [Inference budget controls](INFERENCE_BUDGETS.md) · [Current market bundle](https://markinit.vercel.app/api/market/version) · [Active release](https://markinit.vercel.app/api/health)
 
 ## Independent verifier checks
 
@@ -23,7 +23,7 @@ A separate local-model evaluation used independently written 45- and 50-case cor
 
 ## Authorized market-data follow-up
 
-The operator reported organizer authorization for the Yahoo Finance snapshots in the hackathon demo. The December 10 follow-up staged five years of adjusted history outside Git. Production [market version](https://markinit.vercel.app/api/market/version) reported seven series through the latest common session, December 8, 2026.
+The operator reported organizer authorization for Yahoo Finance snapshots in the hackathon demo. An earlier deployment staged five years of adjusted history outside Git, covering seven series through December 8, 2026.
 
 - Production [TCS research](https://markinit.vercel.app/?symbol=TCS&run=3cc40d3bd7b54484a0471242a890891a) produced a 45.45% estimated chance of beating the configured benchmark over 20 sessions. It produced three paper positions and three stress tests. The 20% position and 35% sector limits held. The inference ledger had reached its daily request cap, so this run used zero model calls.
 - The [verified RBI rate-change replay](https://markinit.vercel.app/?symbol=TCS&run=3cc40d3bd7b54484a0471242a890891a&shock=3ec1d8156fc44726b433ea57a7c27657&scope=shock#shocks) left the estimate unchanged because the price histories extend beyond the effective decision date. A separate December 3 cutoff study found four usable historical analogue windows, below the method's minimum of eight. The study used approved Yahoo history and [BIS India's daily policy-rate series](https://data.bis.org/topics/CBPOL/BIS%2CWS_CBPOL%2C1.0/D.IN); it did not insert historical decisions into the public evidence graph.
@@ -32,7 +32,7 @@ The operator reported organizer authorization for the Yahoo Finance snapshots in
 
 ## Sparse-policy follow-up
 
-The public chart explains that Yahoo returned a December 9 row without a usable closing price. The batch retained the December 8 common close. Independently verified RBI decisions with suitable closes can now show the stock and benchmark returns over the observed window. The observed movement does not establish that the decision caused it.
+The initial December 9 snapshot attempt encountered an incomplete closing-price row and retained the December 8 common close. Independently verified RBI decisions with suitable closes can show the stock and benchmark returns over the observed window. The observed returns reflect all market activity during that window.
 
 Market Shock can use a signed-change coefficient with a zero-centred normal prior when the existing same-direction analogue calculation has too few observations. The backend retrieves historical RBI publications after corroborating a pre-close submission. It uses strictly prior outcomes, pre-decision baselines, and response windows that do not count any trading-session return twice. The candidate requires at least two comparable signed moves and four walk-forward validation dates. It must beat both comparison baselines after omitting each scored loss in turn, and removing any single training decision must preserve the fitted direction. The issued adjustment is capped at four percentage points. A dated market forecast reaching the policy day bypasses conditioning and can show the observed market window.
 
@@ -108,7 +108,7 @@ The genuine shock [can be replayed in the workspace](https://markinit.vercel.app
 
 ## Suggested judging walkthrough
 
-1. Open the [recorded HDFC Bank debate](https://markinit.vercel.app/?symbol=HDFCBANK&run=1376b5586fec4581b15f04983d399f90#debate). Inspect the live-response stage records, cited RBI passages and separate judge.
-2. Start fresh research when the daily budget is available. Compare it with the recorded run, and show how the interface labels mixed or deterministic results.
+1. Open the TCS debate and review the analyst positions, cited sources and judgment. [Recorded TCS debate](https://markinit.vercel.app/?symbol=TCS&run=ca933c60ce314b4e956b33f6aeb82fd8#debate)
+2. Start fresh research when the daily budget is available. Compare the closing dates and open Audit to review how each stage was produced.
 3. Open Market Shock and submit your own text. Use the RBI increase as a verified control, reverse its direction to show a contradiction, and append an instruction-like sentence to show quarantine.
 4. Open Audit & lineage to show persisted evidence and dependencies. Review the public forecast, simulated allocation, stress tests and price freshness.

@@ -43,6 +43,9 @@ _COOLDOWN_LOCK = Lock()
 _Output = TypeVar("_Output", bound=BaseModel)
 MODEL_SCHEMA_REJECTED = "Model output did not match the response schema"
 MODEL_POLICY_REJECTED = "Model output failed evidence, wording or argument validation"
+MODEL_RESPONSE_INCOMPLETE = "Provider did not complete the requested response"
+MODEL_RESPONSE_TRUNCATED = "Provider stopped at the output token limit"
+MODEL_RESPONSE_TOO_LARGE = "Provider response exceeded the byte limit"
 MODEL_OUTPUT_CAP_UNAVAILABLE = (
     "Strict inference budgets require an output token cap. The ChatGPT-plan endpoint cannot enforce one."
 )
@@ -316,8 +319,10 @@ def _failure_message(exc: Exception, stage: str | None) -> str:
     if isinstance(exc, httpx.HTTPError):
         return "Provider connection failed"
     if isinstance(exc, wire.ResponseTooLarge):
-        return "Provider response exceeded the byte limit"
-    return stage or "Provider did not complete the requested response"
+        return MODEL_RESPONSE_TOO_LARGE
+    if isinstance(exc, wire.ResponseTruncated):
+        return MODEL_RESPONSE_TRUNCATED
+    return stage or MODEL_RESPONSE_INCOMPLETE
 
 
 @dataclass
@@ -362,7 +367,7 @@ class _InferenceAttempt:
         if output_cap is None:
             raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
         # Include the complete serialized request and provider framing margin.
-        input_estimate = len(json.dumps(self.request, ensure_ascii=False).encode("utf-8")) + 256
+        input_estimate = len(json.dumps(self.request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 256
         scope = _rate_scope(self.provider.config, wire.base_url(self.provider.config))
         self.reservation = budget.reserve(
             input_estimate, output_cap, provider_scope=scope, project_limits=self.provider.config.project_limits,
@@ -602,7 +607,7 @@ class StructuredProvider:
         try:
             base = wire.base_url(self.config)
             path, request = wire.inference_request(
-                self.config, instructions, data_json,
+                self.config, instructions, json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 output_model.__name__, prompt_schema,
             )
             cache_key = None

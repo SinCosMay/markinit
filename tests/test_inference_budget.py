@@ -364,6 +364,20 @@ def test_combined_token_budget_holds_across_dimensions_and_restart(tmp_path):
         InferenceLimits(max_total_tokens_per_run=10_001)
 
 
+def test_panel_can_use_unused_output_headroom_without_double_counting_the_shared_hold(tmp_path):
+    store = Store(str(tmp_path / "shared.sqlite"))
+    limits = InferenceLimits(max_total_tokens_per_run=100, max_total_tokens_per_day=110)
+    panel, other = (InferenceBudget(store.path, limits, run_id=run_id) for run_id in ("panel", "other"))
+    with panel.panel(output_tokens=45):
+        panel.reserve(65, 15)
+        other.reserve(5, 5)
+        with pytest.raises(BudgetDenied, match="total token.*UTC day"):
+            other.reserve(1, 1)
+        panel.reserve(19, 1)
+        with pytest.raises(BudgetDenied, match="total token.*run"):
+            panel.reserve(1, 1)
+
+
 def test_optional_telemetry_cannot_hide_a_known_overrun(tmp_path):
     calls = 0
 

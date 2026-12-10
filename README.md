@@ -6,11 +6,9 @@ Markinit helps you research an Indian stock and see which sources support the an
 
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
 
-**Public demo model:** Gemini `gemini-3.5-flash-lite` is the primary model, with approved Groq GPT-OSS 120B and 20B and alternate Gemini models as bounded free-tier fallbacks. The audit identifies the model actually used.
+The public desk runs on Vercel and Neon PostgreSQL. It uses approved Yahoo Finance adjusted closing prices and independently retrieved financial disclosures for PromptWaves judging. Live research runs within verified free-tier budgets. Each run records its execution status and stage provenance in the technical audit. TejHQ was evaluated separately as a private data source. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
 
-The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. Live deliberation requires an operator-confirmed Free project. The public router supports Groq GPT-OSS 120B and 20B and the Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models available to the approved project. The audit identifies the actual provider and model at each stage. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
-
-The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens the price-backed TCS showcase when its complete recording is available and falls back to another eligible recording if needed. Opening either recording uses zero inference calls. The price-history panel offers a separate fictional example when public market data is unavailable.
+The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage prioritizes the completed TCS showcase. Opening a recording uses zero inference calls. The price-history panel offers a separate fictional example when public market data is unavailable.
 
 ## Chosen vertical and problem statement
 
@@ -42,7 +40,7 @@ The user selects an Indian equity, reviews a source-grounded thesis and a paper 
 - An authorized model connection is optional for local deterministic operation and required for independent model deliberation. No specific proprietary model is mandatory. No judge needs to share their credentials with the developer.
 - Source attestation establishes provenance, not universal truth. Unsupported paraphrases are withheld rather than presented as verified facts. A model interpretation is not a verified atomic assertion.
 - Forecasts are relative to the configured benchmark over 20 common trading sessions. Historical performance is not a guarantee. Risk calculations are paper-only and cannot place real orders.
-- The historical V1 and Round 1 submissions are separate checkpoints. Public production identifies its deployed commit at `/api/health`. Price snapshots are staged outside Git, and credentials remain server-side.
+- Public production identifies its deployed commit at `/api/health`. Price snapshots are staged outside Git, and credentials remain server-side.
 
 ## Run locally
 
@@ -57,20 +55,13 @@ npm --prefix frontend run build
 PYTHONPATH=backend .venv/bin/uvicorn markinit.api:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
 ```
 
-Open `http://127.0.0.1:8000`, choose a company and select **Run research**. For frontend development, run `npm --prefix frontend run dev` with the API on port 8000. Use the bundled same-origin app to configure local authentication.
+Open `http://127.0.0.1:8000`, choose a company and select **Run research**. For frontend development, run `npm --prefix frontend run dev` with the API on port 8000.
 
-### Model settings
+### Inference configuration
 
-The desk works without a model credential. The deterministic mode records the same research protocol and calculates the same statistical forecasts and allocation rules.
+The desk can calculate forecasts and paper allocations without inference credentials. An authorized connection enables analyst debate and judgment within the configured budgets. Evidence admission and portfolio constraints are enforced by code.
 
-- To use a local connection, set `MARKINIT_LOCAL_SETTINGS=1`, launch the loopback server above, and open **Provider settings**. Each role can inherit the default profile or use an independently selected provider, model and supported reasoning effort. Cited extraction, verification and explanation models are optional. Verification models provide advisory analysis and cannot admit evidence.
-- Choose **Sign in with ChatGPT** for the official local OAuth flow. For an eligible account, the picker discovers plan models, including supported Codex-capable models when present. The app calls the public OpenAI Responses API directly. [OpenAI local registration and inference](https://developers.openai.com/siwc/token-sharing-open-source)
-- Choose a provider API key for OpenAI, Anthropic, Gemini or OpenRouter. An operator can configure a separate HTTPS OpenAI-compatible endpoint with `MARKINIT_COMPATIBLE_BASE_URL`. Verify structured inference with **Test connection** after discovery.
-- For local Google account authentication, set `MARKINIT_GOOGLE_ADC=1` and `MARKINIT_GOOGLE_QUOTA_PROJECT` to an authorized Gemini project. Sign in with `gcloud auth application-default login` for that project, then enable the local Google account connection. [Gemini OAuth](https://aistudio.google.com/docs/oauth)
-- Anthropic inference uses the Claude API key. Anthropic restricts third-party Claude subscription sign-in. [Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance)
-- Local API keys live in process memory by default. Set `MARKINIT_LOCAL_VAULT_KEY` to an operator-generated Fernet key from a secure environment to encrypt and persist them. The OAuth adapter stores its own registration and session with owner-only filesystem permissions outside source control. [Credential design](docs/CHATGPT_AUTH.md)
-
-For a deployed project, set operator-managed server values only. For example, configure `MARKINIT_OPENAI_API_KEY` and `MARKINIT_OPENAI_MODEL` for the default OpenAI profile. For another provider set `MARKINIT_DEFAULT_PROVIDER` and its provider-specific `MARKINIT_<PROVIDER>_MODEL` and `MARKINIT_<PROVIDER>_API_KEY`. Supported per-role overrides use `MARKINIT_<ROLE>_PROVIDER`, `MARKINIT_<ROLE>_MODEL`, and `MARKINIT_<ROLE>_REASONING_EFFORT`. See [.env.example](.env.example) and the [provider reference](docs/PROVIDERS.md).
+Configure inference through the server environment. Keep credentials in process memory or encrypted local storage, and use deployment secrets on hosted instances. Operators can configure a default connection and optional per-role overrides. Connection and authentication details are in the [configuration reference](docs/PROVIDERS.md) and [environment template](.env.example).
 
 ### Source access and deployment
 
@@ -86,7 +77,7 @@ docker run --rm -p 127.0.0.1:8000:8000 -e MARKINIT_PUBLIC_DEPLOYMENT=1 -v markin
 
 ### Vercel deployment
 
-Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. Database-backed leases, rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. The Yahoo refresh stages approved build inputs outside the repository. The production Gemini key is a server environment secret.
+Deploy the repository root as FastAPI with the supplied `vercel.json`, Python 3.12 and build command. Connect an isolated Neon PostgreSQL database to the project and provide its `DATABASE_URL` as a server-only environment variable. The ASGI entrypoint enables the public profile, initializes the PostgreSQL schema, and completes research requests within the invocation instead of detaching them. Database-backed leases, rate limits and inference reservations survive instance changes. The public profile disables local account login and cloud administrative withdrawals. The Yahoo refresh stages approved build inputs outside the repository. Inference credentials are supplied through server environment secrets.
 
 The public desk uses Neon to retain results, evidence and inference accounting. It can run three distinct company scopes concurrently and reuse completed panels when the admitted evidence, market histories, model configuration and analysis version match. Opening a saved run sends only read requests. [Deployment details](docs/VERCEL_DEPLOYMENT.md) · [Production measurements](docs/FINAL_VERIFICATION.md)
 
@@ -111,14 +102,14 @@ Place the container behind an HTTPS reverse proxy. Use one application worker an
 .venv/bin/python scripts/evaluate.py --url http://127.0.0.1:8000 --symbol RELIANCE
 ```
 
-The offline suite uses synthetic cases and mocked provider responses. The private audit fetched seven NSE notices, eight RBI releases and 1,236 daily Reliance bars, passed 75/75 controlled source checks and four end-to-end shock checks. Production Gemini usage, responses and failures are linked in the verification report. General semantic accuracy and forecasting gains remain unestablished. [Production measurements](docs/FINAL_VERIFICATION.md) · [Private audit](docs/LIVE_RESEARCH_VALIDATION.md) · [Evaluation](docs/EVALUATION.md)
+The offline suite uses synthetic cases and mocked provider responses. The private audit fetched seven NSE notices, eight RBI releases and 1,236 daily Reliance bars, passed 75/75 controlled source checks and four end-to-end shock checks. The verification report records measured inference usage and execution outcomes. General semantic accuracy and forecasting gains remain unestablished. [Production measurements](docs/FINAL_VERIFICATION.md) · [Private audit](docs/LIVE_RESEARCH_VALIDATION.md) · [Evaluation](docs/EVALUATION.md)
 
 ## Limitations and development disclosure
 
 - Forecasts use price returns. Unadjusted closes can include split or dividend effects. Historical validation has few independent windows, and calibration can drift.
 - Corroboration is conservative. The previous independent 48-case evaluation withheld all 18 supported submissions, as well as all 30 unsupported ones. Reviewed official-source patterns and their limits are covered by the open verification suite. News summaries and exchange excerpts cover the supplied text.
-- An authorized ChatGPT account completed the local RELIANCE panel. Earlier public recordings used Gemini 3.1 Flash-Lite. Current inference requires a verified Free project and uses durable model, account and service limits. The results label shows when inference is recorded, fully live, mixed or deterministic. [Production measurements](docs/FINAL_VERIFICATION.md)
-- New application code was written for the hackathon with OpenAI Codex in T3 Code and ChatGPT (GPT-6.2) assisted development directly on Arch after Codex quota was exhausted. Implementation and review ran in separate worktrees. Standard open-source dependencies are described in the package manifests.
+- Service and account budgets can limit live deliberation. The technical audit records stage outcomes and inference usage. [Production measurements](docs/FINAL_VERIFICATION.md)
+- Markinit was developed for PromptWaves with AI coding assistance and independent review. Standard open-source dependencies are documented in the package manifests.
 
 ## Automated quality checks
 
@@ -126,4 +117,4 @@ The [quality workflow](.github/workflows/quality.yml) runs backend tests includi
 
 ### Reverse-proxy run admission
 
-Use `--no-proxy-headers` on the ASGI server. If Cloudflare Tunnel is the exclusive ingress to a private origin listener, set `MARKINIT_TRUSTED_CF_PROXIES` to the actual tunnel transport peer IP/CIDR, e.g. `127.0.0.1/32` for a loopback-only tunnel. Never trust a wildcard network or expose that listener directly to untrusted clients. The server ignores the visitor header from untrusted peers and accepts only one valid IP from a trusted peer. Separate 12-run/minute visitor limits, a 120-run/minute service ceiling, and the existing queue and inference budgets limit resource usage. Without a trusted proxy configuration, visitor identity is the transport peer.
+Use `--no-proxy-headers` on the ASGI server. If Cloudflare Tunnel is the exclusive ingress to a private origin listener, set `MARKINIT_TRUSTED_CF_PROXIES` to the actual tunnel transport peer IP/CIDR, e.g. `127.0.0.1/32` for a loopback-only tunnel. Never trust a wildcard network or expose that listener directly to untrusted clients. The server ignores the visitor header from untrusted peers and accepts only one valid IP from a trusted peer. Configurable per-visitor and service-wide admission limits complement the queue and inference budgets. Without a trusted proxy configuration, visitor identity is the transport peer.

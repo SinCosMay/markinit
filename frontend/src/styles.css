@@ -145,7 +145,7 @@ html:has(.mobile-drawer[open]) { overflow: hidden; }
   max-width: 240px; min-height: 32px; padding: 2px 4px; border: 0; border-radius: 6px;
   background: transparent; color: var(--ink); font-size: .8rem; font-weight: 680;
 }
-.topbar-meta { font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-meta, .topbar-result { font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Main focused canvas */
 .main { width: 100%; max-width: 1120px; margin-inline: auto; padding: 26px clamp(18px, 3vw, 40px) 64px; }

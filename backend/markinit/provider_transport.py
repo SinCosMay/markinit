@@ -25,6 +25,10 @@ class ResponseTooLarge(ValueError):
     """A response exceeded its configured transport budget."""
 
 
+class ResponseTruncated(ValueError):
+    """The provider stopped at its output token cap."""
+
+
 _LOW_HIGH = ("low", "medium", "high")
 _ANTHROPIC_EFFORTS = (*_LOW_HIGH, "xhigh", "max")
 _ALL_EFFORTS = ("none", "minimal", *_ANTHROPIC_EFFORTS)
@@ -275,10 +279,14 @@ def completion_text(provider: str, payload: dict) -> str:
             ):
                 return _text(message["content"], "output_text")
     elif provider == "anthropic":
+        if payload.get("stop_reason") == "max_tokens":
+            raise ResponseTruncated
         if payload.get("stop_reason") == "end_turn":
             return _text(payload["content"], "text", ("thinking", "redacted_thinking"))
     elif provider in _GEMINI:
         candidate = _only(payload.get("candidates", []))
+        if candidate.get("finishReason") == "MAX_TOKENS":
+            raise ResponseTruncated
         if candidate.get("finishReason") == "STOP":
             parts = candidate["content"]["parts"]
             if all(part.keys() <= {"text", "thought", "thoughtSignature"} for part in parts):
@@ -289,6 +297,8 @@ def completion_text(provider: str, payload: dict) -> str:
                 return _text(visible, "text")
     else:
         choice = _only(payload["choices"])
+        if choice.get("finish_reason") == "length":
+            raise ResponseTruncated
         message = choice["message"]
         if (
             choice.get("finish_reason") == "stop"

@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import date
 from uuid import uuid4
 
 import psycopg
@@ -62,8 +63,11 @@ def test_postgres_cloud_leases_coalesce_and_recover_only_the_expired_run(postgre
 
 
 @pytest.mark.parametrize("mode", ["frontier", "deterministic"])
-def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evidence_change(monkeypatch, postgres_store, mode):
-    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evidence_change(
+    monkeypatch, postgres_store, mode, approved_market,
+):
+    _, publish = approved_market
+    publish()
     captures = []
     current = ["TCS consolidated net profit for Q2 FY2027 was INR 430 crore."]
     published = utcnow()
@@ -92,7 +96,14 @@ def test_postgres_public_cache_reuses_the_committed_result_and_refreshes_on_evid
         assert client.post("/api/research", json={"symbol": "TCS", "refresh": True}).json() == {
             "run_id": identifier, "replayed": True,
         }
+        publish(date(2026, 12, 9))
+        blocked = client.post("/api/research", json={"symbol": "TCS", "refresh": True}).json()
+        assert not blocked["replayed"] and blocked["run_id"] != identifier
+        failed = client.get(f"/api/research/{blocked['run_id']}").json()
+        assert failed["state"] == "failed" and failed["result"] is None
+        assert "2026-12-10" in failed["error"]
         assert len(captures) == 1
+        publish()
         current[0] = "TCS consolidated net profit for Q2 FY2027 was INR 460 crore."
         response = client.post("/api/research", json={"symbol": "TCS"}).json()
         assert response["replayed"] is False and response["run_id"] != identifier

@@ -148,16 +148,17 @@ function PriceCanvas({ bars }: { bars: Bar[] }) {
   )
 }
 
-export default function MarketChart({ market: recorded, pending, symbol }: {
-  market: MarketSeries | null; pending: boolean; symbol?: string
+export default function MarketChart({ market: recorded, pending, symbol, showPublished = false }: {
+  market: MarketSeries | null; pending: boolean; symbol?: string; showPublished?: boolean
 }) {
   const [range, setRange] = useState<Range>('3M')
   const [showSynthetic, setShowSynthetic] = useState(false)
-  const latestApproved = useResource<MarketSeries | null>(!recorded && symbol ? 'market/latest/' + encodeURIComponent(symbol) : null)
+  const latestApproved = useResource<MarketSeries | null>(showPublished && symbol ? 'market/latest/' + encodeURIComponent(symbol) : null)
   const market = recorded ?? latestApproved.data ?? null
   const sourceLabel = market?.source_url.startsWith('https://finance.yahoo.com/') ? 'Yahoo Finance' : 'Market source'
+  const canShowSynthetic = !market && !pending && (!showPublished || !symbol || latestApproved.data === null)
   const synthetic = useResource<{ input: 'synthetic'; forecast: Forecast; portfolio: Portfolio }>(
-    showSynthetic && !market && (!symbol || latestApproved.data === null) ? 'synthetic-demo' : null,
+    showSynthetic && canShowSynthetic ? 'synthetic-demo' : null,
   )
   const bars = useMemo(() => (market?.bars ?? []).slice().sort((a, b) => a.date.localeCompare(b.date)), [market])
   const latest = bars.at(-1)
@@ -186,22 +187,21 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
             <SourceLink url={market.source_url} label={sourceLabel} />
           </div>
           <p className="market-retrieved muted">
-            {Math.floor((Date.now() - Date.parse(latest.date)) / day) > 4 ? 'Stale snapshot' : 'Recent snapshot'}
+            {recorded ? 'Market data used in this analysis' : 'Published price snapshot'}
             {' · Retrieved '}{timestamp(market.retrieved_at)}
           </p>
           {!!market.incomplete_sessions?.length && <p className="muted">
             The source returned a row without a usable close for {market.incomplete_sessions.map(date).join(', ')}.
           </p>}
-          {!recorded && <p className="muted">Latest published snapshot. Recorded forecasts keep their original inputs.</p>}
         </>
       ) : (
         <div className="no-market">
-          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'No closing prices were returned for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
+          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'}
+            detail={pending ? 'Closing prices will appear when the run returns a market series.'
+              : showPublished ? 'No approved closing prices are available for this company.'
+              : 'No closing prices were recorded for this analysis.'} />
           {market && <SourceLink url={market.source_url} label={sourceLabel} />}
-          {!market && !pending && <div className="muted">
-            No authorized closing-price snapshot is available for this view.
-          </div>}
-          {!market && !pending && (!symbol || latestApproved.data === null) && <button className="button secondary" type="button" aria-expanded={showSynthetic}
+          {canShowSynthetic && <button className="button secondary" type="button" aria-expanded={showSynthetic}
             onClick={() => setShowSynthetic(value => !value)}> {showSynthetic ? 'Hide synthetic example' : 'View synthetic example'}</button>}
           {showSynthetic && synthetic.error && <p role="status">{synthetic.error}</p>}
           {synthetic.data && <section aria-label="Synthetic price and risk example">

@@ -22,7 +22,12 @@ from .compact_debate import (
 from .contracts import CompanyResearch, Debate, Evidence, RunEvent
 from .debate import _Reply, _stance
 from .inference_budget import InferenceBudget
-from .provider import ProviderConfig, StructuredProvider
+from .provider import (
+    MODEL_RESPONSE_INCOMPLETE,
+    MODEL_RESPONSE_TRUNCATED,
+    ProviderConfig,
+    StructuredProvider,
+)
 
 
 class RecoveryJudgment(_Reply):
@@ -124,10 +129,14 @@ def restore_panel(panel: _CompactPanel, archive: CompanyResearch, events: list[R
     judge = next_stage("judge", "judge")
     trace = judge.inference
     ids, data = panel.judgment_context(finalists)
+    if trace and not _matches_input(panel, judge, ids, data):
+        ids, data = panel.judgment_context(finalists, compact=True)
+    if trace and not _matches_input(panel, judge, ids, data):
+        ids, data = panel.judgment_context(finalists, include_forecast=True)
     if (
         next(stages, None) is not None or judge.state != "degraded" or not trace
         or trace.source != "fallback" or not trace.attempted
-        or trace.failure != "Provider did not complete the requested response"
+        or trace.failure not in {MODEL_RESPONSE_INCOMPLETE, MODEL_RESPONSE_TRUNCATED}
         or not _matches_input(panel, judge, ids, data)
     ):
         raise RecoveryRejected("The original judge did not fail on these exact inputs.")

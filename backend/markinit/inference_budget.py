@@ -163,12 +163,12 @@ class InferenceBudget:
 
     @staticmethod
     def _check(totals: tuple[int, int, int, int], limits: tuple[int, int, int, int],
-               request: tuple[int, int, int], period: str) -> None:
+               request: tuple[int, int, int], period: str, *, combined: int | None = None) -> None:
         requests, input_tokens, output_tokens, overrun = totals
         if overrun:
             raise BudgetDenied(INFERENCE_USAGE_OVERRUN)
         for used, additional, cap, dimension in zip(
-            (requests, input_tokens, output_tokens, input_tokens + output_tokens),
+            (requests, input_tokens, output_tokens, input_tokens + output_tokens if combined is None else combined),
             (*request, request[1] + request[2]), limits,
             ("request", "input token", "output token", "total token"), strict=True,
         ):
@@ -197,28 +197,29 @@ class InferenceBudget:
             if conn.execute("SELECT COUNT(*) FROM inference_breaker WHERE scope=?", (scope,)).fetchone()[0] >= 3:
                 self._cooldown_provider(conn, scope, now, 60)
 
-    def _daily(self, conn, day: str, *, reserve_for_others: bool) -> tuple[int, int, int, int]:
+    def _check_daily(self, conn, day: str, request: tuple[int, int, int]) -> None:
         requests, inputs, outputs, overrun = conn.execute(_TOTALS + " WHERE day=?", (day,)).fetchone()
-        if reserve_for_others:
-            for run_id, want_requests, want_input, want_output in conn.execute("""
-                SELECT run_id, requests, input_tokens, output_tokens FROM inference_panels
-                WHERE day=? AND run_id!=? AND expires>?
-            """, (day, self._run_id, datetime.now(UTC).timestamp())).fetchall():
-                have_requests, have_input, have_output, _ = conn.execute(
-                    _TOTALS + " WHERE day=? AND run_id=?", (day, run_id),
-                ).fetchone()
-                requests += max(0, want_requests - have_requests)
-                inputs += max(0, want_input - have_input)
-                outputs += max(0, want_output - have_output)
-        return requests, inputs, outputs, overrun
-
-    def _daily_limits(self) -> tuple[int, int, int, int]:
+        combined = inputs + outputs
+        for run_id, want_requests, want_input, want_output in conn.execute("""
+            SELECT run_id, requests, input_tokens, output_tokens FROM inference_panels
+            WHERE day=? AND run_id!=? AND expires>?
+        """, (day, self._run_id, datetime.now(UTC).timestamp())).fetchall():
+            have_requests, have_input, have_output, _ = conn.execute(
+                _TOTALS + " WHERE day=? AND run_id=?", (day, run_id),
+            ).fetchone()
+            remaining = max(0, want_input + want_output - have_input - have_output)
+            requests += max(0, want_requests - have_requests)
+            inputs += min(remaining, max(0, want_input - have_input))
+            outputs += min(remaining, max(0, want_output - have_output))
+            combined += remaining
         limits = self._limits
-        return (limits.max_requests_per_day, limits.max_input_tokens_per_day,
+        caps = (limits.max_requests_per_day, limits.max_input_tokens_per_day,
                 limits.max_output_tokens_per_day, limits.max_total_tokens_per_day)
+        self._check((requests, inputs, outputs, overrun), caps, request, "UTC day", combined=combined)
 
     @contextmanager
-    def panel(self, requests: int = 7, output_cap: int = 256, *, output_tokens: int | None = None):
+    def panel(self, requests: int = 7, output_cap: int = 256, *, output_tokens: int | None = None,
+              retry_output_tokens: int = 0):
         """Hold the whole public debate against the shared daily budget."""
         if live_inference_disabled():
             raise BudgetDenied(INFERENCE_PAUSED)
@@ -234,13 +235,24 @@ class InferenceBudget:
             conn.execute("DELETE FROM inference_panels WHERE expires<=?", (now.timestamp(),))
             if conn.execute(_TOTALS + " WHERE run_id=?", (self._run_id,)).fetchone()[0]:
                 raise BudgetDenied("A full panel has already been attempted for this research run")
-            self._check(self._daily(conn, day, reserve_for_others=True), self._daily_limits(),
-                        (requests, input_tokens, output), "UTC day")
+            self._check_daily(conn, day, (requests, input_tokens, output))
+            retry = False
+            if retry_output_tokens and requests < limits.max_requests_per_run:
+                retry_output = min(output + retry_output_tokens, limits.max_output_tokens_per_run,
+                                   limits.max_total_tokens_per_run - 1)
+                retry_input = min(input_tokens, limits.max_total_tokens_per_run - retry_output)
+                try:
+                    self._check_daily(conn, day, (requests + 1, retry_input, retry_output))
+                except BudgetDenied:
+                    pass
+                else:
+                    requests, input_tokens, output = requests + 1, retry_input, retry_output
+                    retry = True
             conn.execute("INSERT INTO inference_panels VALUES (?, ?, ?, ?, ?, ?)",
                          (self._run_id, day, requests, input_tokens, output, now.timestamp() + 140))
         try:
             self._has_panel = True
-            yield
+            yield retry
         finally:
             self._has_panel = False
             with self._transaction() as conn:
@@ -280,9 +292,10 @@ class InferenceBudget:
             if panel:
                 if panel[0] != day or panel[4] <= datetime.now(UTC).timestamp():
                     raise BudgetDenied("Panel reservation has expired")
-                caps = (panel[1], panel[2], panel[3], panel[2] + panel[3])
+                # Unused output capacity can admit input while both run limits and the combined hold still apply.
+                caps = (panel[1], limits.max_input_tokens_per_run, panel[3], panel[2] + panel[3])
             self._check(conn.execute(_TOTALS + " WHERE run_id=?", (self._run_id,)).fetchone(), caps, request, "run")
-            self._check(self._daily(conn, day, reserve_for_others=True), self._daily_limits(), request, "UTC day")
+            self._check_daily(conn, day, request)
             sql = """INSERT INTO inference_reservations (day, run_id, reserved_input, reserved_output)
                      VALUES (?, ?, ?, ?)"""
             row = conn.execute(

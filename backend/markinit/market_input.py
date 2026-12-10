@@ -3,15 +3,17 @@
 import asyncio
 import json
 import os
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qsl
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from .contracts import Bar, MarketSeries, utcnow
+from .quant import validated_prices
 from .universe import BENCHMARK, COMPANIES
 
 PRIVATE_PROXY = "NIFTYBEES"
@@ -54,11 +56,29 @@ def snapshot_bundle_info(market: dict[str, MarketSeries]) -> dict:
             "version": bundle_version(market), "symbols": len(market)}
 
 
-def public_snapshot_info() -> dict | None:
-    if market := public_snapshot_bundle():
-        info = snapshot_bundle_info(market)
-        return {**info, "session": info["session"].isoformat()}
-    return None
+def expected_market_session(now: datetime) -> date:
+    # Match the snapshot publisher's 17:30 IST cutoff. Without an exchange
+    # calendar, require an approved close on weekdays, including holidays.
+    local = now.astimezone(ZoneInfo("Asia/Kolkata"))
+    session = local.date() - timedelta(days=local.time() < time(17, 30))
+    while session.weekday() >= 5:
+        session -= timedelta(days=1)
+    return session
+
+
+def complete_bundle_session(market: dict[str, MarketSeries]) -> date | None:
+    if market.keys() != {*COMPANIES, BENCHMARK}:
+        return None
+    sessions = set()
+    for series in market.values():
+        prices, conflicts = validated_prices(series)
+        if not prices or conflicts:
+            return None
+        last = max(prices)
+        if any(bar.date > last for bar in series.bars) or any(day >= last for day in series.incomplete_sessions):
+            return None
+        sessions.add(last)
+    return sessions.pop() if len(sessions) == 1 else None
 
 
 def public_market_enabled() -> bool:
@@ -103,6 +123,23 @@ class MarketInput:
     def __init__(self):
         self._requests = asyncio.Lock()
         self._last_request = 0.0
+
+    async def approved_bundle(self, expected: date) -> tuple[dict[str, MarketSeries], date | None]:
+        """Load one complete approved bundle without mixing local and remote files."""
+        local = public_snapshot_bundle() or {}
+        local_session = complete_bundle_session(local)
+        origin = os.getenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_BASE_URL")
+        if origin and (local_session is None or local_session < expected):
+            symbols = (*COMPANIES, BENCHMARK)
+            results = await asyncio.gather(
+                *(self._approved_remote(origin, symbol) for symbol in symbols), return_exceptions=True,
+            )
+            remote = {symbol: series for symbol, series in zip(symbols, results, strict=True)
+                      if isinstance(series, MarketSeries)}
+            remote_session = complete_bundle_session(remote)
+            if remote_session and (local_session is None or remote_session > local_session):
+                return remote, remote_session
+        return local, local_session
 
     async def get(self, symbol: str) -> MarketSeries | None:
         if symbol not in COMPANIES and symbol not in {BENCHMARK, PRIVATE_PROXY}:

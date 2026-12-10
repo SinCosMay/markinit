@@ -393,7 +393,7 @@ class ProviderSettings:
             if provider == "groq" or model == "gemini-3.8-flash":
                 effort = effort if effort in {"low", "medium", "high"} else "low"
             else:
-                effort = effort or "minimal"
+                effort = effort if effort in {"low", "medium", "high"} else "minimal"
             return replace(defaults, reasoning_effort=effort, quota_project=account.account,
                            project_limits=account.account_limits, model_limits=account.model_limits[model])
         if provider == "gemini" and self.public:
