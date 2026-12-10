@@ -152,7 +152,7 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
 }
 
 function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
-  const labels = { live: 'Live model response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
+  const labels = { live: 'Provider response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
   const identity = [trace.provider, trace.model].filter(Boolean).join(' · ')
   const usage = !compact && trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
@@ -271,7 +271,7 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
                   {!!item.claims?.length && <div className="ref-block"><h4>Evidence-backed statements</h4>
                     {item.claims.map((claim) => <details className="claim-detail" key={claim.id}>
                       <summary>{claim.statement}</summary>
-                      <blockquote>{claim.quote}</blockquote>
+                      {claim.quote !== claim.statement && <blockquote>{claim.quote}</blockquote>}
                       <button type="button" className="text-button" onClick={() => openEvidence(claim.evidence_id)}>Inspect source and verification</button>
                     </details>)}
                   </div>}

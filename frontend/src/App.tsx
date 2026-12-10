@@ -367,7 +367,10 @@ export default function App() {
   const { page } = location
   const errorRun = page === 'shocks' || (['evidence', 'audit'].includes(page) && scopedShock) ? shock : research
   const pagePending = page === 'shocks' ? shock.pending : page === 'evidence' || page === 'audit' ? scopedRun.pending : research.pending
-  const replayRun = errorRun.result && ('run_id' in errorRun.result ? errorRun.result.run_id : errorRun.result.id)
+  const displayRun = page === 'shocks' ? shock.result ?? research.result : errorRun.result
+  const replayRun = displayRun && ('run_id' in displayRun ? displayRun.run_id : displayRun.id)
+  const recordedMode = displayRun && ('debate' in displayRun ? displayRun.debate.thesis.mode : displayRun.revised_thesis.mode)
+  const displayEvents = displayRun === shock.result ? shock.events : research.events
   const recordedReplay = !!replayRun && !startedRuns.has(replayRun)
   const service = health.data?.status === 'ok' ? 'Online' : health.error || health.data ? 'Unavailable' : 'Checking'
   const sidebar = {
@@ -433,7 +436,7 @@ export default function App() {
             <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true" /><strong>{pages[page].nav}</strong></div>
           </div>
           {page !== 'settings' && recordedReplay
-            ? <Badge value="replay" label={research.result?.debate.thesis.mode === 'mixed'
+            ? <Badge value="replay" label={recordedMode === 'mixed'
               ? 'Recorded replay · mixed inference' : 'Recorded replay'} />
             : <span className="paper-label"><span /><span>Paper research</span></span>}
         </header>
@@ -446,24 +449,24 @@ export default function App() {
                 <Radar size={16} aria-hidden="true" /> Research options
               </button>
               <form className="research-form" id="research-form" onSubmit={runResearch}>
-              <label className="company-select"><span className="sr-only">Company to research</span>
-                <select value={selected} disabled={!universe.companies.length || sending} onChange={(event) => setChoice(event.target.value)}>
-                  {!universe.companies.length && <option value="">{universe.loading ? 'Loading companies…' : 'No companies'}</option>}
-                  {universe.companies.map((item) => <option key={item.symbol} value={item.symbol}>{item.symbol} · {item.name}</option>)}
-                </select>
-              </label>
-              <button className="button primary" type="submit" disabled={!selected || sending || postingShock || research.pending}>
-                {sending || research.pending ? <LoaderCircle size={17} className="spin" aria-hidden="true" /> : <Radar size={17} aria-hidden="true" />}
-                {sending || research.pending ? 'Research running' : 'Run research'}
-              </button>
-              <label className="checkbox-label refresh"><input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} /> Refresh source data</label>
+                <label className="company-select"><span className="sr-only">Company to research</span>
+                  <select value={selected} disabled={!universe.companies.length || sending} onChange={(event) => setChoice(event.target.value)}>
+                    {!universe.companies.length && <option value="">{universe.loading ? 'Loading companies…' : 'No companies'}</option>}
+                    {universe.companies.map((item) => <option key={item.symbol} value={item.symbol}>{item.symbol} · {item.name}</option>)}
+                  </select>
+                </label>
+                <button className="button primary" type="submit" disabled={!selected || sending || postingShock || research.pending}>
+                  {sending || research.pending ? <LoaderCircle size={17} className="spin" aria-hidden="true" /> : <Radar size={17} aria-hidden="true" />}
+                  {sending || research.pending ? 'Research running' : 'Run research'}
+                </button>
+                <label className="checkbox-label refresh"><input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} /> Refresh source data</label>
               </form>
             </div>}
           </div>
           {page !== 'settings' && <>
-            {recordedReplay && research.result?.provenance && <p className="recorded-meta muted">
-              Recorded {timestamp(research.result.provenance.created_at)}
-              {Array.from(new Set(research.events.flatMap(event => event.inference?.source === 'live' && event.inference.model
+            {recordedReplay && displayRun?.provenance && <p className="recorded-meta muted">
+              Recorded {timestamp(displayRun.provenance.created_at)}
+              {Array.from(new Set(displayEvents.flatMap(event => event.inference?.source === 'live' && event.inference.model
                 ? [event.inference.model] : []))).map(model => <span key={model}> · {model}</span>)}
             </p>}
             {page === 'research' && !location.run && !sending && recorded.data === undefined && !recorded.error && <Loading text="Looking for a recorded analysis" />}
