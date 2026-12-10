@@ -250,7 +250,7 @@ class RunProvenance(Contract):
     created_at: AwareDatetime
 
 
-class EventConditionedForecast(Contract):
+class PolicyConditionedForecast(Contract):
     id: str
     baseline_id: str
     evidence_ids: list[str]
@@ -261,6 +261,9 @@ class EventConditionedForecast(Contract):
     adjustment: float
     residual_interval: tuple[float, float]
     focus_relative_stress_pct: float
+
+
+class EventConditionedForecast(PolicyConditionedForecast):
     portfolio_relative_stress_pct: float
 
 

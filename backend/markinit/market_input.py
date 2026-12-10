@@ -34,7 +34,7 @@ def bundle_version(series: dict[str, MarketSeries]) -> str:
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def public_snapshot_info() -> dict | None:
+def public_snapshot_bundle() -> dict[str, MarketSeries] | None:
     if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1" or not (directory := snapshot_dir(public=True)):
         return None
     market = {}
@@ -46,8 +46,19 @@ def public_snapshot_info() -> dict | None:
             market[symbol] = series
     except (OSError, ValueError):
         return None
-    return {"session": min(max(bar.date for bar in series.bars) for series in market.values()).isoformat(),
+    return market
+
+
+def snapshot_bundle_info(market: dict[str, MarketSeries]) -> dict:
+    return {"session": min(max(bar.date for bar in series.bars) for series in market.values()),
             "version": bundle_version(market), "symbols": len(market)}
+
+
+def public_snapshot_info() -> dict | None:
+    if market := public_snapshot_bundle():
+        info = snapshot_bundle_info(market)
+        return {**info, "session": info["session"].isoformat()}
+    return None
 
 
 def public_market_enabled() -> bool:

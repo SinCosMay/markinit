@@ -15,6 +15,7 @@ from .contracts import (
     Evidence,
     Forecast,
     MarketSeries,
+    PolicyConditionedForecast,
     PolicyMarketObservation,
     Portfolio,
 )
@@ -80,10 +81,10 @@ def observe_policy_window(
     )
 
 
-def condition_on_policy(
+def compare_policy(
     company: Company, statistical: Forecast, stock: MarketSeries | None, benchmark: MarketSeries | None,
-    decision: Evidence, historical: list[Evidence], paper: Portfolio,
-) -> tuple[EventConditionedForecast | None, str]:
+    decision: Evidence, historical: list[Evidence],
+) -> tuple[PolicyConditionedForecast | None, str]:
     """Condition on completed, non-overlapping RBI windows before the new decision."""
     observed = repo_change(decision)
     if observed is None:
@@ -161,11 +162,23 @@ def condition_on_policy(
     relative_moves = sorted(row.relative_move for row in selected if row.decision in comparable)
     supporting = [decision.id, *(analogues[row.decision][1].id for row in selected)]
     tail = min(0, relative_moves[(len(relative_moves) - 1) // 4] * 100)
-    weight = sum(position.weight for position in paper.positions if position.symbol == company.symbol)
     identifier = sha256("|".join([*version, statistical.id, *supporting]).encode()).hexdigest()
-    return EventConditionedForecast(
+    return PolicyConditionedForecast(
         id=f"policy-conditioned:{identifier[:32]}", baseline_id=statistical.id, evidence_ids=supporting,
         sector=company.sector, rate_change_bps=change, historical_events=count,
         probability=revised, adjustment=revised - base, residual_interval=interval,
-        focus_relative_stress_pct=tail, portfolio_relative_stress_pct=weight * tail,
+        focus_relative_stress_pct=tail,
+    ), note
+
+
+def condition_on_policy(
+    company: Company, statistical: Forecast, stock: MarketSeries | None, benchmark: MarketSeries | None,
+    decision: Evidence, historical: list[Evidence], paper: Portfolio,
+) -> tuple[EventConditionedForecast | None, str]:
+    comparison, note = compare_policy(company, statistical, stock, benchmark, decision, historical)
+    if comparison is None:
+        return None, note
+    weight = sum(position.weight for position in paper.positions if position.symbol == company.symbol)
+    return EventConditionedForecast(
+        **comparison.model_dump(), portfolio_relative_stress_pct=weight * comparison.focus_relative_stress_pct,
     ), note
