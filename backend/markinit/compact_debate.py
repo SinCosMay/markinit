@@ -266,7 +266,7 @@ class _CompactPanel:
         } | data
         instructions = f"{_PROMPT} {task}"
         while active:
-            response = await clients[active].resolve(instructions, arguments, schema, validate, record=audit.append)
+            response = await clients[(active, role == "judge")].resolve(instructions, arguments, schema, validate, record=audit.append)
             trace = audit[-1]
             transient = (trace.failure or "").startswith((
                 "Provider returned HTTP 429", "Provider returned HTTP 500", "Provider returned HTTP 502",
@@ -429,12 +429,13 @@ class _CompactPanel:
         quant = self.create("quant", 1, _stance(self.forecast.probability), self.statistic_en, ())
         await self.add(quant, "forecast")
         async with AsyncExitStack() as stack:
-            profiles = {option for config in self.configs.values() for option in _provider_chain(config)}
+            profiles = {(option, role == "judge") for role, config in self.configs.items()
+                        for option in _provider_chain(config)}
             clients = {
-                config: await stack.enter_async_context(provider_factory(
-                    replace(config, max_output_tokens=_compact_output_cap(config)), budget=budget,
+                (config, judge): await stack.enter_async_context(provider_factory(
+                    replace(config, max_output_tokens=_compact_output_cap(config, judge=judge)), budget=budget,
                 ))
-                for config in profiles
+                for config, judge in profiles
             }
             if adaptive:
                 responses = await asyncio.gather(*(self.opening(clients, role) for role in _ROLES))
@@ -462,8 +463,11 @@ def _provider_chain(config: ProviderConfig | None):
         config = config.fallback
 
 
-def _compact_output_cap(config: ProviderConfig) -> int:
-    return min(config.max_output_tokens, 352 if config.provider == "groq" or config.model == "gemini-3.8-flash" else 256)
+def _compact_output_cap(config: ProviderConfig, *, judge: bool = False) -> int:
+    # The judge emits two languages. Reserve its additional output without
+    # increasing the maximum for each of the six analyst stages.
+    expanded = judge or config.provider == "groq" or config.model == "gemini-3.8-flash"
+    return min(config.max_output_tokens, 352 if expanded else 256)
 
 
 async def deliberate_compact(
@@ -498,8 +502,15 @@ async def deliberate_compact(
     if hold_panel and budget:
         try:
             requests = 8 if retry_unavailable or any(config and config.fallback for config in configs.values()) else 7
-            cap = max(_compact_output_cap(option) for config in configs.values() for option in _provider_chain(config))
-            with budget.panel(requests=requests, output_cap=cap):
+            caps = {
+                role: max((_compact_output_cap(option, judge=role == "judge")
+                           for option in _provider_chain(config)), default=0)
+                for role, config in configs.items()
+            }
+            output = 2 * sum(caps[role] for role in _ROLES) + caps["judge"]
+            if requests == 8:
+                output += max(caps.values())
+            with budget.panel(requests=requests, output_tokens=output):
                 return await panel.run(budget, provider_factory, adaptive=False)
         except BudgetDenied as exc:
             await emit(RunEvent(actor="desk", stage="inference", state="degraded",

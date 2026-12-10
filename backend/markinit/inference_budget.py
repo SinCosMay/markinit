@@ -218,14 +218,15 @@ class InferenceBudget:
                 limits.max_output_tokens_per_day, limits.max_total_tokens_per_day)
 
     @contextmanager
-    def panel(self, requests: int = 7, output_cap: int = 256):
+    def panel(self, requests: int = 7, output_cap: int = 256, *, output_tokens: int | None = None):
         """Hold the whole public debate against the shared daily budget."""
         if live_inference_disabled():
             raise BudgetDenied(INFERENCE_PAUSED)
         limits = self._limits
-        output = requests * output_cap
+        output = requests * output_cap if output_tokens is None else output_tokens
         input_tokens = min(limits.max_input_tokens_per_run, limits.max_total_tokens_per_run - output)
-        if requests > limits.max_requests_per_run or output > limits.max_output_tokens_per_run or input_tokens <= 0:
+        if (not 1 <= requests <= limits.max_requests_per_run
+                or not 1 <= output <= limits.max_output_tokens_per_run or input_tokens <= 0):
             raise BudgetDenied("Run budget cannot fit a full research panel")
         with self._transaction() as conn:
             now = datetime.now(UTC)

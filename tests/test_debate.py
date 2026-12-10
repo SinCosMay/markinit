@@ -771,6 +771,8 @@ def test_public_panel_recovers_once_from_unavailability_and_honors_quota(
         payload = json.loads(request.content)
         schema = payload["response_format"]["json_schema"]["name"]
         requests.append(schema)
+        cap = payload.get("max_completion_tokens", payload.get("max_tokens"))
+        assert cap == (352 if schema == "CompactJudgment" else 256)
         if len(requests) == 1:
             return httpx.Response(first_status, headers={"Retry-After": "60"})
         if schema == "CompactOpening":
