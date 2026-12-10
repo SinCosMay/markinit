@@ -70,10 +70,10 @@ should come from Google AI Studio. [Groq rate limits](https://console.groq.com/d
 ## Confirmed Gemini project on Vercel
 
 AI Studio showed 15 RPM, 250,000 TPM and 500 RPD for 3.1 Flash-Lite, and
-5 RPM, 250,000 TPM and 20 RPD for 3.8 Flash. The screenshots establish
+15 RPM, 250,000 TPM and 500 RPD for 3.5 Flash-Lite, and 5 RPM, 250,000 TPM and 20 RPD for 3.8 Flash. The screenshots establish
 model quotas. The combined account limits configured in Markinit are
 application ceilings. Gemini still enforces any additional provider limits.
-3.5 Flash-Lite stays outside live routing until its project quota is known.
+Live models also need to appear in the existing key's text generation catalog.
 
 With `MARKINIT_GEMINI_FREE_CONFIRMED=1`, the build uses the existing Vercel
 Gemini secret to list models. It writes the intersection of available text

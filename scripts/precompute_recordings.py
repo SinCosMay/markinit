@@ -47,11 +47,12 @@ def main():
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--symbol", action="append")
     parser.add_argument("--require-provider", choices=("gemini", "groq"))
-    parser.add_argument("--interval", type=int, default=60)
+    parser.add_argument("--interval", type=int, default=61)
+    parser.add_argument("--max-new", type=int, default=1, help="Maximum number of fresh recording attempts.")
     parser.add_argument("--start", action="store_true", help="Authorize new requests within the service's Free quotas.")
     args = parser.parse_args()
-    if not args.start or not 0 <= args.interval <= 300:
-        parser.error("Use --start and an interval between 0 and 300 seconds.")
+    if not args.start or not 0 <= args.interval <= 300 or not 0 <= args.max_new <= 6:
+        parser.error("Use --start, an interval from 0 to 300 seconds and a fresh-run limit from 0 to 6.")
     with httpx.Client(base_url=args.url, timeout=180) as client:
         health = client.get("/api/health").raise_for_status().json()
         batch = client.get("/api/market/version").raise_for_status().json()
@@ -61,8 +62,22 @@ def main():
         companies = args.symbol or sorted(available)
         if not set(companies) <= available:
             parser.error("Company is outside the supported research universe.")
-        for index, symbol in enumerate(companies):
+        fresh = 0
+        for index, symbol in enumerate(dict.fromkeys(companies)):
+            recorded = client.get("/api/recorded", params={"symbol": symbol}).raise_for_status().json()
+            if recorded and recorded.get("mode") == "frontier":
+                try:
+                    result = verify(client, recorded["run_id"], batch["session"], args.require_provider)
+                except ValueError:
+                    pass
+                else:
+                    print(json.dumps(result | {"reused": True}), flush=True)
+                    continue
+            if fresh >= args.max_new:
+                print(json.dumps({"symbol": symbol, "status": "deferred", "reason": "Fresh recording limit reached"}), flush=True)
+                continue
             sent = monotonic()
+            fresh += 1
             request = client.post("/api/research", json={"symbol": symbol})
             request.raise_for_status()
             row = request.json()
