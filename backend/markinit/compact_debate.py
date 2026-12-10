@@ -454,7 +454,7 @@ def _provider_chain(config: ProviderConfig | None):
 
 
 def _compact_output_cap(config: ProviderConfig) -> int:
-    return min(config.max_output_tokens, 352 if config.provider == "groq" else 256)
+    return min(config.max_output_tokens, 352 if config.provider == "groq" or config.model == "gemini-3.8-flash" else 256)
 
 
 async def deliberate_compact(

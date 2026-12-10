@@ -4,6 +4,7 @@ import json
 import os
 from hashlib import sha256
 from hmac import compare_digest
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
@@ -30,12 +31,18 @@ def free_only() -> bool:
 
 def approved_project(provider: str, key: str) -> FreeProject | None:
     raw = os.getenv("MARKINIT_FREE_INFERENCE_PROJECTS", "")
-    if not key or provider not in FREE_MODELS or not raw or len(raw) > 4096:
+    if not key or provider not in FREE_MODELS or len(raw) > 4096:
         return None
     try:
-        source = json.loads(raw)
-        profile = FreeProject.model_validate(source.get(provider) if isinstance(source, dict) else None)
-    except (ValidationError, ValueError, RecursionError):
+        source = json.loads(raw) if raw else {}
+        if not isinstance(source, dict):
+            return None
+        data = source.get(provider)
+        if data is None and provider == "gemini" and os.getenv("MARKINIT_GEMINI_FREE_CONFIRMED") == "1":
+            with Path(__file__).with_name("_verified_gemini_free.json").open("rb") as manifest:
+                data = json.loads(manifest.read(4097))
+        profile = FreeProject.model_validate(data)
+    except (OSError, ValidationError, ValueError, RecursionError):
         return None
     if not compare_digest(profile.key_sha256, sha256(key.encode()).hexdigest()):
         return None

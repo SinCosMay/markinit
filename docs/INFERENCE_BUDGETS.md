@@ -66,3 +66,20 @@ identical synthetic inputs. Its `--catalog` option only reads availability.
 Groq's response headers report RPD and TPM. The account dashboard also shows
 RPM. Gemini lacks the same response quota headers and its per-model values
 should come from Google AI Studio. [Groq rate limits](https://console.groq.com/docs/rate-limits) · [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)
+
+## Confirmed Gemini project on Vercel
+
+AI Studio showed 15 RPM, 250,000 TPM and 500 RPD for 3.1 Flash-Lite, and
+5 RPM, 250,000 TPM and 20 RPD for 3.8 Flash. The screenshots establish
+model quotas. The combined account limits configured in Markinit are
+application ceilings. Gemini still enforces any additional provider limits.
+3.5 Flash-Lite stays outside live routing until its project quota is known.
+
+With `MARKINIT_GEMINI_FREE_CONFIRMED=1`, the build uses the existing Vercel
+Gemini secret to list models. It writes the intersection of available text
+models and `MARKINIT_GEMINI_FREE_QUOTAS` into a server-only artifact pinned to
+that key. Remove the confirmation before rotating to an unverified project.
+Authorized manual deployments can request one small structured probe per
+eligible model with `verify_gemini=true`. Regular builds list models without
+invoking inference. The Build log contains model identifiers and probe
+status, never credentials or returned text.

@@ -480,7 +480,10 @@ class ProviderSettings:
                 "status": status or ("configured" if connected else "disconnected"),
                 "managed": managed,
                 "available": bool(self._endpoint(provider)),
-                "models": self._model_cache.get(provider, []) if local else [],
+                "models": self._model_cache.get(provider, []) if local else ([
+                    {"id": model, "label": model, "reasoning_efforts": []}
+                    for model in project.model_limits
+                ] if free_only() and (project := approved_project(provider, self.key(provider))) else []),
                 "reasoning_efforts": EFFORTS if provider in {"openai", "chatgpt", "openrouter", "compatible"}
                                      else ("low", "medium", "high"),
             })

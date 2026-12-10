@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '0 12 * * 1-5'
   workflow_dispatch:
+    inputs:
+      verify_gemini:
+        type: boolean
+        description: Run one bounded structured-output check for each authorized Gemini model
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -28,6 +33,8 @@ jobs:
       - run: python -m pip install --require-hashes -r scripts/yahoo-requirements.lock
       - name: Generate approved build inputs
         id: snapshots
+        env:
+          VERIFY_GEMINI: ${{ inputs.verify_gemini && 'true' || 'false' }}
         run: |
           curl --fail --silent --show-error --max-time 20 https://markinit.vercel.app/api/market/version -o "$RUNNER_TEMP/previous-market.json"
           curl --fail --silent --show-error --max-time 20 https://markinit.vercel.app/api/health -o "$RUNNER_TEMP/current-release.json"
@@ -41,7 +48,8 @@ jobs:
           if old and new["session"] < old["session"]:
               raise SystemExit("Refusing to deploy an older market session.")
           live = json.loads((temp / "current-release.json").read_text())
-          changed = not old or new["version"] != old["version"] or live["application_commit"] != os.environ["GITHUB_SHA"]
+          changed = (not old or new["version"] != old["version"] or live["application_commit"] != os.environ["GITHUB_SHA"]
+                     or os.environ["VERIFY_GEMINI"] == "true")
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
               print("publish=" + str(changed).lower(), file=output)
           print(new)
@@ -58,6 +66,7 @@ jobs:
           : "${VERCEL_ORG_ID:?Missing Markinit deployment organization}"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
+            --build-env "MARKINIT_VERIFY_GEMINI_FREE=${{ inputs.verify_gemini && 'true' || 'false' }}" \
             --env "MARKINIT_RELEASE=$GITHUB_SHA" \
             --env MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR=authorized_market \
             --env "MARKINIT_DEFAULT_PROVIDER=$DEFAULT_PROVIDER" --env "MARKINIT_GROQ_MODEL=$GROQ_MODEL" \

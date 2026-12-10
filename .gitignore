@@ -16,3 +16,6 @@ artifacts/
 .env.local
 .env.production.local
 .ruff_cache/
+
+# Server-only credential-bound artifact, generated during the Vercel build.
+/backend/markinit/_verified_gemini_free.json

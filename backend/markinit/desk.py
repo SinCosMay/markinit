@@ -40,6 +40,7 @@ from .contracts import (
 from .debate import deliberate
 from .event_forecast import condition_on_policy, observe_policy_window, repo_change
 from .evidence import assess, recover_publication
+from .free_inference import approved_project, free_only
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
 from .inference_budget import InferenceBudget, live_inference_disabled
 from .market_input import MarketInput, benchmark_symbol, public_market_enabled
@@ -314,11 +315,16 @@ class Desk:
 
     def research_fingerprint(self, symbol, evidence, markets):
         profiles = self.settings.view(allow_local=False)
+        active_free_models = {
+            entry["id"]: profile.model_dump(mode="json", exclude={"key_sha256"})
+            for entry in profiles["providers"] if entry["connected"]
+            and (profile := approved_project(entry["id"], self.settings.key(entry["id"])))
+        } if free_only() else {}
         return sha256(dumps({
             "symbol": symbol, "analysis": analysis_revision(),
             "default_model": profiles["default"], "roles": profiles["roles"],
             "connected": sorted(entry["id"] for entry in profiles["providers"] if entry["connected"]),
-            "free_inference": os.getenv("MARKINIT_FREE_INFERENCE_PROJECTS"),
+            "free_inference": active_free_models,
             "gemini_projects": [
                 os.getenv("MARKINIT_GEMINI_PROJECT"), os.getenv("MARKINIT_GEMINI_FALLBACK_PROJECT"),
                 bool(os.getenv("MARKINIT_GEMINI_FALLBACK_API_KEY")),

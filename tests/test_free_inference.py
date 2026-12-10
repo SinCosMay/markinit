@@ -192,3 +192,16 @@ def test_compact_free_panel_uses_one_retry_and_skips_a_full_model_quota(monkeypa
     assert [(item.model, item.attempted) for item in switches] == [(GROQ, True), (second_model, False)]
     assert all(event.inference.response_model == GEMINI for event in events
                if event.inference and event.inference.source == "live")
+
+
+def test_gemini_build_profile_requires_operator_confirmation_and_same_key(monkeypatch, tmp_path):
+    from markinit import free_inference
+
+    monkeypatch.setattr(free_inference, "__file__", str(tmp_path / "free_inference.py"))
+    monkeypatch.delenv("MARKINIT_FREE_INFERENCE_PROJECTS", raising=False)
+    monkeypatch.delenv("MARKINIT_GEMINI_FREE_CONFIRMED", raising=False)
+    (tmp_path / "_verified_gemini_free.json").write_text(json.dumps(profile("fixture-key", [GEMINI])))
+    assert approved_project("gemini", "fixture-key") is None
+    monkeypatch.setenv("MARKINIT_GEMINI_FREE_CONFIRMED", "1")
+    assert approved_project("gemini", "fixture-key").model_limits == {GEMINI: (10, 8000, 100)}
+    assert approved_project("gemini", "changed-key") is None
