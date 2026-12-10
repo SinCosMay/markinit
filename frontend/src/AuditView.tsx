@@ -84,23 +84,28 @@ export default function AuditView({ runId, events, pending, scopeControl, warnin
   const visible = validStage === 'all' ? ordered : ordered.filter((event) => event.stage === validStage)
 
   return <div className="stack">
-    <Panel title="Event log" detail={runId ? 'Persisted run events and incoming updates.' : 'Inspect a research or shock run.'} action={scopeControl}>
+    <Panel title="Event log" detail={runId ? 'Research and verification milestones.' : 'Inspect a research or shock run.'} action={scopeControl}>
       {runId && <div className="record-id">Run <code>{runId}</code></div>}
       {audit.error && <Notice text={audit.error} retry={audit.reload} />}
-      {visible.length > 0 ? <>
-        <label className="inline-select audit-filter"><span>Stage</span><select value={validStage} onChange={(event) => setStage(event.target.value)}>
-          <option value="all">All stages</option>
-          {stages.map((item) => <option key={item}>{item}</option>)}
-        </select></label>
-        <EventList events={visible} />
+      {ordered.length > 0 ? <>
+        <EventList events={ordered} compact />
+        <details className="expandable" key={runId}>
+          <summary>Technical event details</summary>
+          <label className="inline-select audit-filter"><span>Stage</span><select value={validStage} onChange={(event) => setStage(event.target.value)}>
+            <option value="all">All stages</option>
+            {stages.map((item) => <option key={item}>{item}</option>)}
+          </select></label>
+          <EventList events={visible} />
+          {!!warnings?.length && <div className="ref-block">
+            <h3>Data and connector warnings</h3>
+            <ul className="content-list">
+              {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+            </ul>
+          </div>}
+        </details>
       </> : identifier && !audit.error && !audit.data ? <Loading text="Loading run events" /> :
         <Empty icon={Activity} title={runId ? 'No events available' : 'No run selected'} />}
     </Panel>
-    {!!warnings?.length && <Panel title="Data and connector warnings">
-      <ul className="content-list">
-        {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
-      </ul>
-    </Panel>}
     <Panel title="Provenance graph" detail="Trace directed dependencies and invalidated results for this run.">
       {graph.error && <Notice text={graph.error} retry={graph.reload} />}
       {graph.data && runId ? <GraphView key={runId} runId={runId} graph={graph.data} openEvidence={openEvidence} /> :
