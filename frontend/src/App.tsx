@@ -1,6 +1,6 @@
 import {
   Activity, ArrowRight, ArrowUpRight, AudioLines, BriefcaseBusiness, Building2,
-  ChartNoAxesCombined, FlaskConical, Gauge, History, LoaderCircle, Menu,
+  ChartNoAxesCombined, FlaskConical, Gauge, LoaderCircle, Menu,
   PanelLeftClose, PanelLeftOpen, Play, RotateCw, ShieldCheck, X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -65,19 +65,6 @@ function makeUrl(patch: Partial<LocationState>) {
   return url
 }
 
-type RecentRun = { id: string; symbol: string }
-const historyKey = 'markinit.recent-runs'
-
-function readRecent(): RecentRun[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(historyKey) ?? '[]')
-    return Array.isArray(saved) ? saved.filter((item): item is RecentRun =>
-      !!item && typeof item.id === 'string' && typeof item.symbol === 'string').slice(0, 6) : []
-  } catch {
-    return []
-  }
-}
-
 function followLink(event: MouseEvent<HTMLAnchorElement>, action: () => void) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
@@ -115,7 +102,7 @@ function deriveStatus({
 }
 
 function SidebarContent({
-  current, service, select, companies, symbol, browse, recent, run, openRun, control, includeViews = false,
+  current, service, select, companies, symbol, browse, control, includeViews = false,
 }: {
   current: Page
   service: string
@@ -123,9 +110,6 @@ function SidebarContent({
   companies: Company[]
   symbol: string
   browse: (symbol: string) => void
-  recent: RecentRun[]
-  run: string | null
-  openRun: (entry: RecentRun) => void
   control: ReactNode
   includeViews?: boolean
 }) {
@@ -186,21 +170,6 @@ function SidebarContent({
         </nav>
       )}
 
-      {!!recent.length && (
-        <nav className="rail-section sidebar-copy" aria-label="Recent research">
-          <p className="sidebar-label">Recent runs</p>
-          <div className="history-list">
-            {recent.map((entry) => (
-              <a key={entry.id} className="history-link" aria-current={run === entry.id ? 'true' : undefined}
-                href={makeUrl({ page: 'research', run: entry.id, symbol: entry.symbol, shock: null, citation: null, scope: 'research' }).href}
-                onClick={(event) => followLink(event, () => openRun(entry))}>
-                <History size={14} aria-hidden="true" />
-                <span>{entry.symbol}<small>{entry.id.slice(0, 8)}</small></span>
-              </a>
-            ))}
-          </div>
-        </nav>
-      )}
     </div>
 
     <div className="sidebar-status" title={'Research service: ' + service}>
@@ -337,7 +306,6 @@ export default function App() {
   const [submitError, setSubmitError] = useState('')
   const [collapsed, setCollapsed] = useState(false)
   const [showResearchControls, setShowResearchControls] = useState(false)
-  const [recent, setRecent] = useState(readRecent)
   const drawer = useRef<HTMLDialogElement>(null)
   const drawerClose = useRef<HTMLButtonElement>(null)
   const main = useRef<HTMLElement>(null)
@@ -349,18 +317,6 @@ export default function App() {
   )
   const research = useRun<CompanyResearch>('research', location.run)
   const shock = useRun<ShockResult>('shocks', location.shock)
-
-  useEffect(() => {
-    if (!research.result || recent[0]?.id === research.result.run_id) return
-    const entry = { id: research.result.run_id, symbol: research.result.company.symbol }
-    const next = [entry, ...recent.filter((value) => value.id !== entry.id)].slice(0, 6)
-    setRecent(next)
-    try {
-      localStorage.setItem(historyKey, JSON.stringify(next))
-    } catch {
-      // Research remains available when browser storage is disabled.
-    }
-  }, [research.result, recent])
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 801px)')
@@ -493,14 +449,10 @@ export default function App() {
   }
 
   const sidebar = {
-    current: page, service, companies: universe.companies, recent, run: location.run,
+    current: page, service, companies: universe.companies,
     symbol: company?.symbol ?? selected,
     select: (target: Page) => go(target),
     browse: browseCompany,
-    openRun: (entry: RecentRun) => {
-      setChoice('')
-      navigate({ page: 'research', symbol: entry.symbol, run: entry.id, shock: null, citation: null, scope: 'research' })
-    },
   }
   const view = {
     research: <Overview company={company} research={research.result} pending={research.pending}
@@ -580,7 +532,6 @@ export default function App() {
                 <div className="session-eyebrow">
                   <span>{company?.symbol || 'Indian equities'}</span>
                   {company?.sector && <span>{company.sector}</span>}
-                  {location.run && <code>{location.run.slice(0, 8)}</code>}
                 </div>
                 <h1>{page === 'research' ? (company?.name || 'Equity research') : pages[page].title}</h1>
                 {page !== 'research' && <p className="session-subtitle">{pages[page].description}</p>}

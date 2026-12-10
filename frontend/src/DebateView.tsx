@@ -1,8 +1,8 @@
-import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck, Volume2, Square } from 'lucide-react'
+import { Activity, Bot, Gavel, TrendingDown, TrendingUp, Calculator, SearchCheck, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useResource } from './api'
-import type { Argument, Debate, InferenceTrace, ModelMetrics, Role, RunEvent, Thesis } from './contracts'
-import { Badge, Empty, InferenceBadge, Metric, Panel, RefList, number, timestamp } from './ui'
+import type { Argument, Debate, InferenceTrace, Role, RunEvent, Thesis } from './contracts'
+import { Badge, Empty, InferenceBadge, Panel, RefList, number, timestamp } from './ui'
 
 const roles: Record<Role, { label: string; icon: typeof Bot }> = {
   bull: { label: 'Bull', icon: TrendingUp },
@@ -17,28 +17,18 @@ export type VoiceRun = { kind: 'research' | 'shock'; id: string }
 export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: VoiceRun }) {
   const [language, setLanguage] = useState<'en' | 'hi'>('en')
   const [speechStatus, setSpeechStatus] = useState('')
-  const [speaking, setSpeaking] = useState(false)
-  const activeSpeech = useRef<SpeechSynthesisUtterance | null>(null)
   const playback = useRef<HTMLAudioElement | null>(null)
   const request = useRef<AbortController | null>(null)
   const audioUrl = useRef('')
   const [recording, setRecording] = useState('')
   const [preparing, setPreparing] = useState(false)
-  const [preferBrowser, setPreferBrowser] = useState(false)
   const speech = useResource<string[]>(voiceRun ? 'voice/languages' : null)
   const text = language === 'en' ? thesis.explanation_en : thesis.explanation_hi
-  const lang = language === 'en' ? 'en-IN' : 'hi-IN'
-  const supported = typeof window !== 'undefined'
-    && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
-  const serverVoice = !!voiceRun && speech.data?.includes(language) && !preferBrowser
+  const serverVoice = !!voiceRun && speech.data?.includes(language)
 
   useEffect(() => () => {
     request.current?.abort()
     if (audioUrl.current) URL.revokeObjectURL(audioUrl.current)
-    if (activeSpeech.current) {
-      activeSpeech.current = null
-      window.speechSynthesis.cancel()
-    }
   }, [])
 
   function stop() {
@@ -48,75 +38,36 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
     audioUrl.current = ''
     setRecording('')
     setPreparing(false)
-    if (activeSpeech.current) {
-      activeSpeech.current = null
-      window.speechSynthesis.cancel()
-    }
-    setSpeaking(false)
     setSpeechStatus('')
   }
 
   async function readAloud() {
-    if (!text) return
-    if (serverVoice && voiceRun) {
-      const controller = new AbortController()
-      request.current = controller
-      setSpeechStatus('')
-      setPreparing(true)
-      try {
-        const response = await fetch(`/api/voice/${voiceRun.kind}/${voiceRun.id}/${language}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
-        })
-        if (!response.ok) {
-          const body = await response.json().catch(() => null)
-          throw new Error(typeof body?.detail === 'string' ? body.detail : 'Narration is unavailable.')
-        }
-        const blob = await response.blob()
-        if (!controller.signal.aborted) {
-          audioUrl.current = URL.createObjectURL(blob)
-          setRecording(audioUrl.current)
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) setSpeechStatus(error instanceof Error ? error.message : 'Narration is unavailable.')
-      } finally {
-        if (request.current === controller) {
-          request.current = null
-          setPreparing(false)
-        }
-      }
-      return
-    }
-    if (!supported) return
-    if (speaking) {
-      stop()
-      return
-    }
-    const player = window.speechSynthesis
-    const voices = player.getVoices()
-    const voice = voices.find(item => item.lang.toLowerCase() === lang.toLowerCase())
-      ?? voices.find(item => item.lang.toLowerCase().startsWith(language))
-    if (language === 'hi' && voices.length && !voice) {
-      setSpeechStatus('This device has no Hindi speech voice.')
-      return
-    }
-    const speech = new SpeechSynthesisUtterance(text)
-    speech.lang = lang
-    if (voice) speech.voice = voice
-    const finished = () => {
-      if (activeSpeech.current !== speech) return
-      activeSpeech.current = null
-      setSpeaking(false)
-    }
-    speech.onend = finished
-    speech.onerror = () => {
-      if (activeSpeech.current !== speech) return
-      finished()
-      setSpeechStatus('This browser could not read the explanation aloud.')
-    }
-    activeSpeech.current = speech
+    if (!text || !serverVoice || !voiceRun) return
+    const controller = new AbortController()
+    request.current = controller
     setSpeechStatus('')
-    setSpeaking(true)
-    player.speak(speech)
+    setPreparing(true)
+    try {
+      const response = await fetch(`/api/voice/${voiceRun.kind}/${voiceRun.id}/${language}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal,
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(typeof body?.detail === 'string' ? body.detail : 'Narration is unavailable.')
+      }
+      const blob = await response.blob()
+      if (!controller.signal.aborted) {
+        audioUrl.current = URL.createObjectURL(blob)
+        setRecording(audioUrl.current)
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setSpeechStatus(error instanceof Error ? error.message : 'Narration is unavailable.')
+    } finally {
+      if (request.current === controller) {
+        request.current = null
+        setPreparing(false)
+      }
+    }
   }
 
   function changeLanguage(next: 'en' | 'hi') {
@@ -135,17 +86,15 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
         </div>
       </div>
       <p lang={language}>{text || (language === 'hi' ? 'व्याख्या उपलब्ध नहीं है।' : 'Explanation unavailable.')}</p>
-      {(supported || serverVoice) && text && !recording && <button className="text-button read-aloud" type="button" disabled={preparing} onClick={() => void readAloud()}>
-        {speaking ? <Square size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
-        {preparing ? 'Preparing audio' : speaking ? 'Stop reading' : 'Read aloud'}
+      {serverVoice && text && !recording && <button className="text-button read-aloud" type="button" disabled={preparing} onClick={() => void readAloud()}>
+        <Volume2 size={15} aria-hidden="true" />
+        {preparing ? 'Preparing audio' : 'Read aloud'}
       </button>}
       {recording && <div>
         <audio ref={playback} src={recording} controls aria-label="Explanation narration"
           onError={() => setSpeechStatus('This device could not play the recorded audio.')} />
         <button type="button" className="text-button read-aloud" onClick={stop}>Stop audio</button>
       </div>}
-      {serverVoice && supported && !recording && !preparing && <button type="button" className="text-button read-aloud"
-        onClick={() => { setPreferBrowser(true); setSpeechStatus('') }}>Use device voice</button>}
       {speechStatus && <p className="muted" role="status">{speechStatus}</p>}
     </div>
   )
@@ -194,17 +143,6 @@ export function argumentAnchor(id: string) {
 function openArgument(id: string) {
   const entry = document.getElementById(argumentAnchor(id))
   entry?.focus()
-}
-
-export function ModelUsage({ metrics, detail }: { metrics?: ModelMetrics; detail?: string }) {
-  return <Panel title="Inference usage" detail={detail}>
-    {metrics ? <div className="metric-grid four">
-      <Metric label="Requests" value={number(metrics.requests)} detail={`${number(metrics.failures)} failures`} />
-      <Metric label="Cache hits" value={number(metrics.cache_hits)} />
-      <Metric label="Tokens" value={number(metrics.input_tokens + metrics.output_tokens)} detail={`${number(metrics.input_tokens)} in · ${number(metrics.output_tokens)} out`} />
-      <Metric label="Cumulative call latency" value={`${number(metrics.latency_ms)} ms`} detail={metrics.estimated_cost_usd === null ? 'Cost unavailable' : `Estimated cost $${metrics.estimated_cost_usd.toPrecision(3)} USD`} />
-    </div> : <Empty icon={Bot} title="No inference usage recorded" detail="Open a completed research run to see its debate metrics." />}
-  </Panel>
 }
 
 export function DebateView({ debate, events, pending, openEvidence, voiceRun }: {
@@ -291,7 +229,6 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
           })}
         </ol>}
       </Panel>
-      {debate && <ModelUsage metrics={debate.metrics} />}
     </div>
   )
 }

@@ -89,19 +89,17 @@ code, time { font-family: var(--mono); font-size: .75rem; font-weight: 400; over
 .session-text strong { font-size: .82rem; font-weight: 730; color: inherit; }
 .session-text small { font-size: .71rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.drawer-views, .history-list { display: grid; gap: 2px; }
-.nav-link, .history-link {
+.drawer-views { display: grid; gap: 2px; }
+.nav-link {
   display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 6px 8px;
   color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 8px;
   font-size: .82rem; font-weight: 660;
 }
-.nav-link:hover, .history-link:hover { color: var(--ink); background: var(--surface); }
-.nav-link[aria-current="page"], .history-link[aria-current="true"] {
+.nav-link:hover { color: var(--ink); background: var(--surface); }
+.nav-link[aria-current="page"] {
   color: var(--ink); border-color: var(--border); background: var(--surface-raised);
 }
 .nav-link[aria-current="page"] svg { color: var(--green); }
-.history-link > span { display: flex; flex: 1; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
-.history-link small { font: .68rem var(--mono); color: var(--muted); }
 
 .sidebar-status { margin-top: auto; padding: 10px 8px 2px; border-top: 1px solid var(--border); }
 .service-state { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .74rem; }
@@ -157,7 +155,6 @@ html:has(.mobile-drawer[open]) { overflow: hidden; }
 .session-identity { min-width: 0; }
 .session-eyebrow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 6px; color: var(--muted); font-size: .76rem; }
 .session-eyebrow span:first-child { color: var(--green); font: 600 .78rem var(--mono); }
-.session-eyebrow code { color: var(--muted); padding: 1px 6px; border-radius: 4px; background: var(--surface); }
 h1 { font-size: clamp(1.5rem, 2.5vw, 2.05rem); font-weight: 790; line-height: 1.15; letter-spacing: -.035em; overflow-wrap: anywhere; }
 .session-subtitle { margin-top: 5px; color: var(--muted); font-size: .88rem; line-height: 1.5; }
 
