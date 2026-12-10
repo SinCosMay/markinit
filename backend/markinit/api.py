@@ -59,7 +59,8 @@ async def response_headers(request: Request, call_next):
     return response
 
 def mount_frontend(app: FastAPI, static: Path) -> None:
-    if static.is_dir() and (static / "index.html").is_file():
+    entrypoint = (static / "index.html").resolve()
+    if static.is_dir() and entrypoint.is_file():
         if (static / "assets").is_dir():
             app.mount("/assets", StaticFiles(directory=static / "assets"), name="assets")
 
@@ -68,9 +69,10 @@ def mount_frontend(app: FastAPI, static: Path) -> None:
             if path.startswith("api/") or path == "api":
                 return JSONResponse({"detail": "API route not found."}, status_code=404)
             candidate = (static / path).resolve()
-            if static.resolve() in candidate.parents and candidate.is_file():
+            if candidate != entrypoint and static.resolve() in candidate.parents and candidate.is_file():
                 return FileResponse(candidate)
-            return FileResponse(static / "index.html")
+            # A prior HTML shell can reference a hashed bundle removed by a deployment.
+            return FileResponse(entrypoint, headers={"Cache-Control": "no-store"})
 
 
 def create_app(db_path: str | None = None, static_path: Path | None = None) -> FastAPI:

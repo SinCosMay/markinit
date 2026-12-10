@@ -387,3 +387,24 @@ def test_run_timeout_cancellation_and_internal_errors_persist_safe_failure(tmp_p
         assert row["state"] == "failed" and row["error"] == message
     assert not engine.store.events(interrupted)
     assert engine.store.events(expired)[-1].state == engine.store.events(broken)[-1].state == "failed"
+
+
+
+def test_frontend_entrypoint_revalidates_across_deployments(tmp_path):
+    from fastapi import FastAPI
+    from markinit.api import mount_frontend
+
+    static = tmp_path / "dist"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text('<script src="/assets/release.js"></script>')
+    (static / "assets" / "release.js").write_text("export const loaded = true")
+    app = FastAPI()
+    mount_frontend(app, static)
+
+    with TestClient(app) as client:
+        for path in ("/", "/index.html", "/research"):
+            response = client.get(path)
+            assert response.headers["cache-control"] == "no-store"
+            assert "/assets/release.js" in response.text
+        assert client.get("/assets/release.js").status_code == 200
+        assert client.get("/api/unknown").status_code == 404
