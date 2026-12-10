@@ -1,9 +1,10 @@
 import {
   Activity, ArrowRight, ArrowUpRight, AudioLines, BriefcaseBusiness, ChartNoAxesCombined,
-  ChevronRight, Fingerprint, FlaskConical, Gauge, LoaderCircle, Radar, Settings2, ShieldCheck,
+  ChevronRight, Fingerprint, FlaskConical, Gauge, History, LoaderCircle, Menu, PanelLeftClose,
+  PanelLeftOpen, Radar, Settings2, ShieldCheck, X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { errorMessage, startResearch, startShock, useCompanies, useResource, useRun } from './api'
 import type { Company, CompanyResearch, ShockRequest, ShockResult } from './contracts'
 import AuditView from './AuditView'
@@ -14,7 +15,7 @@ import MarketChart from './MarketChart'
 import PortfolioView from './PortfolioView'
 import SettingsView from './SettingsView'
 import ShockView from './ShockView'
-import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, percent, timestamp } from './ui'
+import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, date, percent, timestamp } from './ui'
 
 const pages = {
   research: { nav: 'Research desk', title: 'Company research', description: 'Market data, evidence, and investment thesis in one workspace.', icon: ChartNoAxesCombined },
@@ -69,42 +70,82 @@ function makeUrl(patch: Partial<Omit<LocationState, 'chatgpt'>>) {
   return url
 }
 
-function SideNav({ current, service, select }: { current: Page; service: string; select: (page: Page) => void }) {
+type RecentRun = { id: string; symbol: string }
+const historyKey = 'markinit.recent-runs'
+
+function readRecent(): RecentRun[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(historyKey) ?? '[]')
+    return Array.isArray(saved) ? saved.filter((item): item is RecentRun =>
+      !!item && typeof item.id === 'string' && typeof item.symbol === 'string').slice(0, 6) : []
+  } catch {
+    return []
+  }
+}
+
+function followLink(event: MouseEvent<HTMLAnchorElement>, action: () => void) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  action()
+}
+
+function SidebarContent({ current, service, select, companies, symbol, browse, recent, run, openRun, control }: {
+  current: Page
+  service: string
+  select: (page: Page) => void
+  companies: Company[]
+  symbol: string
+  browse: (symbol: string) => void
+  recent: RecentRun[]
+  run: string | null
+  openRun: (entry: RecentRun) => void
+  control: ReactNode
+}) {
   const groups: { name: string; items: Page[] }[] = [
     { name: 'Research', items: ['research', 'forecasts', 'debate', 'evidence'] },
     { name: 'Risk & oversight', items: ['portfolio', 'shocks', 'audit'] },
     { name: 'Workspace', items: ['settings'] },
   ]
-  return <aside className="sidebar">
-    <a className="brand" href={makeUrl({ page: 'research', citation: null }).href} onClick={(event) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      event.preventDefault()
-      select('research')
-    }}>
-      <span className="brand-icon"><ChartNoAxesCombined size={22} strokeWidth={2.2} aria-hidden="true" /></span>
-      <span>Markinit<small>Equity intelligence</small></span>
-    </a>
+  return <>
+    <div className="sidebar-head">
+      <a className="brand" aria-label="Markinit research desk" href={makeUrl({ page: 'research', citation: null }).href}
+        onClick={(event) => followLink(event, () => select('research'))}>
+        <span className="brand-icon"><ChartNoAxesCombined size={20} strokeWidth={2} aria-hidden="true" /></span>
+        <span className="sidebar-copy">Markinit</span>
+      </a>
+      {control}
+    </div>
+    {!!companies.length && <label className="sidebar-company sidebar-copy">
+      <span className="sidebar-label">Company recordings</span>
+      <select aria-label="Browse company recordings" value={symbol} onChange={(event) => browse(event.target.value)}>
+        <option value="" disabled>Choose a company</option>
+        {companies.map((company) => <option key={company.symbol} value={company.symbol}>{company.symbol} · {company.name}</option>)}
+      </select>
+    </label>}
     <nav aria-label="Workspace">
       {groups.map(({ name, items }) => <div className="nav-group" key={name}>
-        <p>{name}</p>
+        <p className="sidebar-label sidebar-copy">{name}</p>
         {items.map((page) => {
           const { icon: Icon, nav } = pages[page]
-          return <a key={page} href={makeUrl({ page, citation: null }).href} className="nav-link" aria-current={page === current ? 'page' : undefined} onClick={(event) => {
-            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-            event.preventDefault()
-            select(page)
-          }}>
-            <Icon size={18} strokeWidth={1.8} aria-hidden="true" /><span>{nav}</span>
-            {page === current && <ChevronRight className="nav-arrow" size={15} aria-hidden="true" />}
+          return <a key={page} aria-label={nav} title={nav} href={makeUrl({ page, citation: null }).href} className="nav-link"
+            aria-current={page === current ? 'page' : undefined} onClick={(event) => followLink(event, () => select(page))}>
+            <Icon size={18} strokeWidth={1.8} aria-hidden="true" /><span className="sidebar-copy">{nav}</span>
           </a>
         })}
       </div>)}
     </nav>
-    <div className="sidebar-status">
-      <span className="sidebar-status-icon"><Radar size={18} aria-hidden="true" /></span>
-      <div><strong>Research service</strong><span className="service-state"><i data-status={service} />{service}</span></div>
+    {!!recent.length && <nav className="sidebar-history sidebar-copy" aria-label="Recent research">
+      <p className="sidebar-label">Recent research</p>
+      {recent.map((entry) => <a key={entry.id} className="history-link" aria-current={run === entry.id ? 'true' : undefined}
+        href={makeUrl({ page: 'research', run: entry.id, symbol: entry.symbol, shock: null, citation: null, scope: 'research' }).href}
+        onClick={(event) => followLink(event, () => openRun(entry))}>
+        <History size={15} aria-hidden="true" /><span>{entry.symbol}<small>{entry.id.slice(0, 8)}</small></span>
+      </a>)}
+    </nav>}
+    <div className="sidebar-status" title={'Research service: ' + service}>
+      <span className="service-state"><i data-status={service} /><span className="sidebar-copy">Service {service.toLowerCase()}</span></span>
     </div>
-  </aside>
+  </>
 }
 
 function Overview({ company, research, pending, events, connection, go, openEvidence }: {
@@ -123,16 +164,23 @@ function Overview({ company, research, pending, events, connection, go, openEvid
 
   return (
     <div className="stack overview">
-      <section className="company-banner" aria-label="Company snapshot">
+      <section className="company-banner" aria-labelledby="company-heading">
         <div className="banner-content">
-          <div className="banner-tagline"><span>{company?.symbol || 'INDIAN EQUITIES'}</span>{company && <span>{company.sector}</span>}</div>
-          <h2>{company?.name || 'Equity research workspace'}</h2>
-          <p>{company?.bse_code ? `BSE ${company.bse_code}` : 'Indian equity universe'}</p>
+          <div className="banner-tagline"><span>{company?.symbol || 'Indian equities'}</span>{company && <span>{company.sector}</span>}</div>
+          <h2 id="company-heading">{company?.name || 'Company research'}</h2>
+          <p className="forecast-summary">{forecast && forecast.probability !== null
+            ? `The estimated chance of beating ${forecast.benchmark} over the next ${forecast.horizon_sessions} trading sessions is ${percent(forecast.probability)}.`
+            : pending ? 'The desk is gathering the data needed for a forecast.' : 'A probability estimate will appear when a completed run has sufficient market history.'}</p>
+          <div className="banner-actions">
+            <button className="button secondary" type="button" onClick={() => go('debate')}><AudioLines size={16} aria-hidden="true" /> Read debate</button>
+            <button className="button secondary" type="button" onClick={() => go('shocks')}><FlaskConical size={16} aria-hidden="true" /> Test a shock</button>
+          </div>
         </div>
-        <div className="banner-status">
-          <Badge value={research ? 'snapshot ready' : pending ? 'running' : 'awaiting run'} />
-          {research && <code title={research.run_id}>{research.run_id}</code>}
-        </div>
+        {research && <div className="banner-status">
+          {thesis && <InferenceBadge mode={thesis.mode} />}
+          {forecast?.as_of && <p>Forecast as of <time dateTime={forecast.as_of}>{date(forecast.as_of)}</time></p>}
+          <p>Educational paper research</p>
+        </div>}
       </section>
       <div className="overview-metrics">
         <button className="metric-link" type="button" onClick={() => go('forecasts')}>
@@ -177,6 +225,10 @@ export default function App() {
   const [sending, setSending] = useState(false)
   const [postingShock, setPostingShock] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [collapsed, setCollapsed] = useState(false)
+  const [recent, setRecent] = useState(readRecent)
+  const drawer = useRef<HTMLDialogElement>(null)
+  const main = useRef<HTMLElement>(null)
   const universe = useCompanies()
   const health = useResource<{ status: string }>('health')
   const recorded = useResource<{ run_id: string; symbol: string; executed_at: string; models: string[] } | null>(
@@ -185,6 +237,27 @@ export default function App() {
   )
   const research = useRun<CompanyResearch>('research', location.run)
   const shock = useRun<ShockResult>('shocks', location.shock)
+
+  useEffect(() => {
+    if (!research.result || recent[0]?.id === research.result.run_id) return
+    const entry = { id: research.result.run_id, symbol: research.result.company.symbol }
+    const next = [entry, ...recent.filter((value) => value.id !== entry.id)].slice(0, 6)
+    setRecent(next)
+    try {
+      localStorage.setItem(historyKey, JSON.stringify(next))
+    } catch {
+      // Research remains available when browser storage is disabled.
+    }
+  }, [research.result, recent])
+
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 801px)')
+    const closeDrawer = () => {
+      if (desktop.matches) drawer.current?.close()
+    }
+    desktop.addEventListener('change', closeDrawer)
+    return () => desktop.removeEventListener('change', closeDrawer)
+  }, [])
 
   useEffect(() => {
     const entry = recorded.data
@@ -226,7 +299,11 @@ export default function App() {
       window.history.pushState(null, '', url)
       setLocation(readLocation())
     }
-    if (resetScroll) window.scrollTo({ top: 0 })
+    if (resetScroll) {
+      drawer.current?.close()
+      window.scrollTo({ top: 0 })
+      main.current?.focus({ preventScroll: true })
+    }
   }
 
   function go(page: Page, scope: Scope = 'research') {
@@ -290,6 +367,19 @@ export default function App() {
   const replayRun = errorRun.result && ('run_id' in errorRun.result ? errorRun.result.run_id : errorRun.result.id)
   const recordedReplay = !!replayRun && !startedRuns.has(replayRun)
   const service = health.data?.status === 'ok' ? 'Online' : health.error || health.data ? 'Unavailable' : 'Checking'
+  const sidebar = {
+    current: page, service, companies: universe.companies, recent, run: location.run,
+    symbol: company?.symbol ?? selected,
+    select: (target: Page) => go(target),
+    browse: (symbol: string) => {
+      setChoice('')
+      navigate({ page: 'research', symbol, run: null, shock: null, citation: null, scope: 'research' })
+    },
+    openRun: (entry: RecentRun) => {
+      setChoice('')
+      navigate({ page: 'research', symbol: entry.symbol, run: entry.id, shock: null, citation: null, scope: 'research' })
+    },
+  }
   const view = {
     research: <Overview company={company} research={research.result} pending={research.pending} events={research.events} connection={research.connection} go={(target) => go(target)} openEvidence={openEvidence} />,
     forecasts: <ForecastView forecast={research.result?.forecast} history={research.result?.forecast_history ?? []} pending={research.pending} />,
@@ -311,21 +401,40 @@ export default function App() {
   }[page]
 
   return (
-    <div className="app">
+    <div className="app" data-sidebar={collapsed ? 'collapsed' : 'expanded'}>
       <a className="skip-link" href="#main-content" onClick={(event) => {
         event.preventDefault()
         document.getElementById('main-content')?.focus()
       }}>Skip to content</a>
-      <SideNav current={page} service={service} select={(target) => go(target)} />
+      <aside className="sidebar desktop-sidebar" aria-label="Research navigation">
+        <SidebarContent {...sidebar} control={<button className="icon-button sidebar-toggle" type="button"
+          aria-expanded={!collapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(!collapsed)}>
+          {collapsed ? <PanelLeftOpen size={18} aria-hidden="true" /> : <PanelLeftClose size={18} aria-hidden="true" />}
+        </button>} />
+      </aside>
+      <dialog ref={drawer} className="mobile-drawer" id="mobile-navigation" aria-label="Research navigation"
+        onClick={(event) => { if (event.target === event.currentTarget) drawer.current?.close() }}>
+        <div className="sidebar drawer-body">
+          <SidebarContent {...sidebar} control={<button className="icon-button" autoFocus type="button"
+            aria-label="Close navigation" onClick={() => drawer.current?.close()}><X size={20} aria-hidden="true" /></button>} />
+        </div>
+      </dialog>
       <div className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true" /><strong>{pages[page].nav}</strong></div>
+          <div className="topbar-main">
+            <button className="icon-button menu-button" type="button" aria-haspopup="dialog"
+              aria-controls="mobile-navigation" aria-label="Open navigation" onClick={() => drawer.current?.showModal()}>
+              <Menu size={21} aria-hidden="true" />
+            </button>
+            <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true" /><strong>{pages[page].nav}</strong></div>
+          </div>
           {page !== 'settings' && recordedReplay
             ? <Badge value="replay" label={research.result?.debate.thesis.mode === 'mixed'
               ? 'Recorded replay · mixed inference' : 'Recorded replay'} />
             : <span className="paper-label"><span /><span>Paper research</span></span>}
         </header>
-        <main id="main-content" className="main" tabIndex={-1}>
+        <main ref={main} id="main-content" className="main" tabIndex={-1}>
           <div className="page-head">
             <div><h1>{pages[page].title}</h1><p>{pages[page].description}</p></div>
             {page !== 'settings' && <form className="research-form" onSubmit={runResearch}>
@@ -343,11 +452,14 @@ export default function App() {
             </form>}
           </div>
           {page !== 'settings' && <>
-            {recordedReplay && research.result?.provenance && <p className="muted">
+            {recordedReplay && research.result?.provenance && <p className="recorded-meta muted">
               Recorded {timestamp(research.result.provenance.created_at)}
               {Array.from(new Set(research.events.flatMap(event => event.inference?.source === 'live' && event.inference.model
                 ? [event.inference.model] : []))).map(model => <span key={model}> · {model}</span>)}
             </p>}
+            {page === 'research' && !location.run && !sending && recorded.data === undefined && !recorded.error && <Loading text="Looking for a recorded analysis" />}
+            {recorded.error && <Notice text={recorded.error} retry={recorded.reload} />}
+            {page === 'research' && !location.run && recorded.data === null && <p className="recorded-meta muted">No completed recording is available for this company. Run research to start an analysis.</p>}
             {sending && <p className="muted" role="status">Research is in progress. Open the audit trail when the run finishes.</p>}
             {universe.error && <Notice text={'Company list: ' + universe.error} retry={universe.reload} />}
             {submitError && <Notice text={submitError} />}
