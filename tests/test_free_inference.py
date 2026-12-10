@@ -4,6 +4,7 @@ from hashlib import sha256
 
 import httpx
 import pytest
+from markinit import provider as provider_module
 from markinit.free_inference import approved_project
 from markinit.inference_budget import BudgetDenied, InferenceBudget, InferenceLimits
 from markinit.provider import ProviderConfig, StructuredProvider
@@ -13,6 +14,36 @@ from pydantic import BaseModel, ConfigDict
 
 GROQ = "openai/gpt-oss-120b"
 GEMINI = "gemini-3.5-flash-lite"
+
+
+@pytest.mark.parametrize("artifact", ["missing", "corrupt", "verified"])
+def test_groq_reservation_only_loads_verified_local_vocabulary(monkeypatch, tmp_path, artifact):
+    valid = b"known tokenizer fixture"
+    monkeypatch.setattr(provider_module, "_HARMONY_VOCABULARY_SHA256", sha256(valid).hexdigest())
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    if artifact != "missing":
+        (tmp_path / provider_module._HARMONY_VOCABULARY_CACHE_KEY).write_bytes(
+            valid if artifact == "verified" else b"corrupt"
+        )
+
+    encoded = []
+
+    class Encoding:
+        def encode_ordinary(self, payload):
+            encoded.append(json.loads(payload))
+            return [0] * 700
+
+    def tokenizer(name):
+        assert artifact == "verified" and name == "o200k_harmony"
+        return Encoding()
+
+    monkeypatch.setattr(provider_module.tiktoken, "get_encoding", tokenizer)
+    request = {"messages": [{"role": "user", "content": "Test price evidence. " * 160}], "response_format": {"type": "json"}}
+    expected_bytes = len(json.dumps(request, separators=(",", ":")).encode()) + 256
+    config = ProviderConfig("fixture-key", GROQ, provider="groq")
+    assert provider_module._input_reservation(config, request) == (956 if artifact == "verified" else expected_bytes)
+    assert encoded == ([request] if artifact == "verified" else [])
+    assert provider_module._input_reservation(ProviderConfig("fixture-key", GEMINI, provider="gemini"), request) == expected_bytes
 
 
 class Answer(BaseModel):

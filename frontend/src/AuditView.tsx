@@ -64,11 +64,12 @@ function GraphView({ graph, runId, openEvidence }: {
   )
 }
 
-export default function AuditView({ runId, events, pending, scopeControl, openEvidence, openRevision }: {
+export default function AuditView({ runId, events, pending, scopeControl, warnings, openEvidence, openRevision }: {
   runId: string | null
   events: RunEvent[]
   pending: boolean
   scopeControl?: ReactNode
+  warnings?: string[]
   openEvidence: (id: string) => void
   openRevision: (id: string, symbol: string) => void
 }) {
@@ -95,6 +96,11 @@ export default function AuditView({ runId, events, pending, scopeControl, openEv
       </> : identifier && !audit.error && !audit.data ? <Loading text="Loading run events" /> :
         <Empty icon={Activity} title={runId ? 'No events available' : 'No run selected'} />}
     </Panel>
+    {!!warnings?.length && <Panel title="Data and connector warnings">
+      <ul className="content-list">
+        {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+      </ul>
+    </Panel>}
     <Panel title="Provenance graph" detail="Trace directed dependencies and invalidated results for this run.">
       {graph.error && <Notice text={graph.error} retry={graph.reload} />}
       {graph.data && runId ? <GraphView key={runId} runId={runId} graph={graph.data} openEvidence={openEvidence} /> :

@@ -226,7 +226,7 @@ export default function ShockView({ baseline, result, events, pending, submit, g
         <Panel title="Evaluate a market event"><Empty icon={FlaskConical} title="A baseline research run is required" detail="Complete research for a company to compare its recorded thesis, forecast, and allocations against a new event."
           action={<button type="button" className="button secondary" onClick={goResearch}>Go to research <ArrowRight size={15} aria-hidden="true" /></button>} /></Panel>}
       {events.length > 0 && <Panel title="Shock run activity" action={<button className="text-button" type="button" onClick={goAudit}>View audit trail ↗</button>}>
-        <EventList events={events.slice(-5).reverse()} compact />
+        <EventList events={events.slice().reverse()} compact />
         {result && <button className="text-button panel-link" type="button" onClick={() => {
           document.getElementById('shock-assessment')?.scrollIntoView()
         }}>Jump to assessment <ArrowRight size={15} aria-hidden="true" /></button>}

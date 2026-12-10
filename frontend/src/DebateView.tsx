@@ -129,16 +129,25 @@ function InferenceDetail({ trace, archived = false }: {
   ].filter(Boolean).join(' · ')}</p>
 }
 
+function activityMessage(event: RunEvent) {
+  if (event.stage === 'replay') return 'Reused the saved analysis.'
+  if (event.argument) return 'Recorded argument.'
+  return event.message
+}
+
 export function EventList({ events, compact = false }: { events: RunEvent[]; compact?: boolean }) {
-  if (!events.length) return null
+  const visible = compact ? events.filter(({ stage, inference, argument }) =>
+    stage !== 'provider' && stage !== 'inference' && (!inference || argument),
+  ).slice(0, 5) : events
+  if (!visible.length) return null
   return (
     <ol className={compact ? 'timeline compact' : 'timeline'}>
-      {events.map((event, index) => (
+      {visible.map((event, index) => (
         <li key={event.seq > 0 ? 'seq-' + event.seq : 'event-' + index}>
-          <span className="timeline-dot" data-value={event.state} />
+          <span className="timeline-dot" data-value={compact ? undefined : event.state} />
           <div>
-            <div className="event-head"><strong>{event.actor}</strong><span>{event.stage}</span><Badge value={event.state} /></div>
-            <p>{event.message}</p>
+            <div className="event-head"><strong>{event.actor}</strong><span>{event.stage}</span>{!compact && <Badge value={event.state} />}</div>
+            <p>{compact ? activityMessage(event) : event.message}</p>
             {!compact && event.inference && <InferenceDetail trace={event.inference} archived={Boolean(event.archived_from)} />}
             {!compact && event.argument && <code>Argument {event.argument.id}</code>}
           </div>
@@ -246,7 +255,7 @@ export function ActivityPanel({ events, pending, connection, open }: {
   return (
     <Panel title="Run activity" detail={pending && connection === 'reconnecting' ? 'Reconnecting to run events' : 'Research and verification events'}
       action={pending && <Badge value={connection === 'live' ? 'live' : 'running'} />}>
-      {events.length ? <EventList events={events.slice(-5).reverse()} compact /> : (
+      {events.length ? <EventList events={events.slice().reverse()} compact /> : (
         <Empty icon={Activity} title={pending ? 'Waiting for events' : 'No research activity'} detail="Research activity appears when events are available." />
       )}
       {events.length > 0 && <button className="text-button panel-link" type="button" onClick={open}>View audit trail <span aria-hidden="true">↗</span></button>}

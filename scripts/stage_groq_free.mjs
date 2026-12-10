@@ -3,16 +3,45 @@
  * from authentication, and never expose the secret or provider response body.
  */
 import { createHash } from 'node:crypto'
-import { rm, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 const candidates = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']
 const output = 'backend/markinit/_verified_groq_free.json'
+const tokenizerDir = 'backend/markinit/_tokenizer_cache'
+const vocabulary = 'https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken'
+const vocabularyHash = '446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d'
+const vocabularyPath = `${tokenizerDir}/${createHash('sha1').update(vocabulary).digest('hex')}`
 // Conservative shared organization ceilings, below published Free model limits.
 // The application's shared daily combined-token ledger is also enforced.
 const maximum = [20, 6000, 300]
 const validQuota = quota => Array.isArray(quota) && quota.length === 3
   && quota.every((value, i) => Number.isSafeInteger(value) && value > 0 && value <= maximum[i])
+
+async function boundedBody(response, maxBytes) {
+  const reader = response.body.getReader()
+  const chunks = []
+  let length = 0
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return Buffer.concat(chunks)
+    length += value.byteLength
+    if (length > maxBytes) {
+      await reader.cancel()
+      throw new Error('Response exceeds byte limit')
+    }
+    chunks.push(value)
+  }
+}
+
+export async function stageTokenizer(fetcher = fetch) {
+  const response = await fetcher(vocabulary, { redirect: 'error', signal: AbortSignal.timeout(15000) })
+  if (!response.ok) throw new Error('Tokenizer data unavailable')
+  const body = await boundedBody(response, 4_000_000)
+  if (createHash('sha256').update(body).digest('hex') !== vocabularyHash) throw new Error('Tokenizer data hash mismatch')
+  await mkdir(tokenizerDir, { recursive: true })
+  await writeFile(vocabularyPath, body)
+}
 
 export async function profile(env, fetcher = fetch) {
   if (env.MARKINIT_GROQ_FREE_CONFIRMED !== '1') return null
@@ -31,20 +60,7 @@ export async function profile(env, fetcher = fetch) {
     redirect: 'error', signal: AbortSignal.timeout(10000),
   })
   if (!res.ok) throw new Error('Groq model catalog unavailable')
-  const reader = res.body.getReader()
-  const chunks = []
-  let length = 0
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    length += value.byteLength
-    if (length > 1000000) {
-      await reader.cancel()
-      throw new Error('Catalog exceeds byte limit')
-    }
-    chunks.push(value)
-  }
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  const data = JSON.parse(await boundedBody(res, 1_000_000))
   if (!Array.isArray(data.data)) throw new Error('Invalid catalog')
   const available = new Set(data.data.filter(model => model.active !== false).map(model => model.id))
   const model_limits = Object.fromEntries(candidates.filter(id => available.has(id) && policy.model_limits[id])
@@ -59,11 +75,17 @@ export async function profile(env, fetcher = fetch) {
 
 async function main() {
   await rm(output, { force: true })
+  await rm(vocabularyPath, { force: true })
   try {
     const result = await profile(process.env)
     if (!result) return
     await writeFile(output, JSON.stringify(result), { mode: 0o600 })
     console.log('Groq Free catalog admitted:', JSON.stringify(Object.keys(result.model_limits)))
+    try {
+      await stageTokenizer()
+    } catch {
+      console.error('Model tokenizer unavailable; using conservative byte estimates.')
+    }
   } catch {
     // A failed optional fallback must not prevent the working Gemini deployment.
     console.error('Groq Free admission unavailable; Gemini remains configured.')

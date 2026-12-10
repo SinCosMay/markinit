@@ -142,10 +142,11 @@ html:has(.mobile-drawer[open]) { overflow: hidden; }
 }
 .quick-switcher { min-width: 0; }
 .quick-switcher select {
-  max-width: 240px; min-height: 32px; padding: 2px 4px; border: 0; border-radius: 6px;
+  max-width: min(100%, 240px); min-height: 32px; padding: 2px 4px; border: 0; border-radius: 6px;
   background: transparent; color: var(--ink); font-size: .8rem; font-weight: 680;
 }
 .topbar-meta, .topbar-result { font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-result { flex-shrink: 0; }
 
 /* Main focused canvas */
 .main { width: 100%; max-width: 1120px; margin-inline: auto; padding: 26px clamp(18px, 3vw, 40px) 64px; }
@@ -531,7 +532,7 @@ meter::-moz-meter-bar { background: var(--green); }
   .panel-head { flex-wrap: wrap; }
   .chart-footer { flex-wrap: wrap; gap: 0 12px; }
   .lead-actions .button { padding-inline: 10px; }
-  .quick-switcher select { max-width: 170px; }
+  .quick-switcher select { max-width: min(100%, 170px); }
 }
 
 .app-disclaimer {

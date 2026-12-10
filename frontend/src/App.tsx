@@ -14,7 +14,7 @@ import ForecastView from './ForecastView'
 import MarketChart from './MarketChart'
 import PortfolioView from './PortfolioView'
 import ShockView from './ShockView'
-import { Badge, Empty, Loading, Metric, Notice, Panel, RefList, date, percent, timestamp } from './ui'
+import { Badge, Empty, Loading, Metric, Notice, RefList, date, percent, timestamp } from './ui'
 
 const pages = {
   research: { nav: 'Overview', title: 'Overview', description: 'Forecast summary, price history, and thesis synthesis for this session.', icon: ChartNoAxesCombined },
@@ -87,7 +87,7 @@ function deriveStatus({
     if (connection === 'reconnecting') return { value: 'degraded', label: 'Reconnecting' }
     return { value: 'running', label: 'Running' }
   }
-  if (displayRun && reused) return { value: 'replay', label: 'Matching analysis reused' }
+  if (displayRun && reused) return { value: 'replay', label: 'Reused analysis' }
   if (displayRun && recordedReplay) return { value: 'replay', label: 'Saved analysis' }
   if (displayRun) return { value: 'complete', label: 'Analysis complete' }
   return { value: 'paper', label: 'Paper research' }
@@ -225,7 +225,7 @@ function Overview({ company, research, pending, failed, events, connection, runS
             {research && marketVersion === null && <p className="muted">A complete approved market bundle is unavailable.</p>}
             {research && marketVersion && <p className="muted">
               {closeDate === marketVersion.session
-                ? 'Uses the latest published approved close.'
+                ? 'Forecast date matches the latest published approved close.'
                 : `Latest published approved close: ${date(marketVersion.session)}.`}
               {marketVersion.session < marketVersion.expected_session && ` Awaiting approved closes for ${date(marketVersion.expected_session)}.`}
             </p>}
@@ -289,14 +289,6 @@ function Overview({ company, research, pending, failed, events, connection, runS
           showPublished={!runSelected && !pending && !failed} />
         <ActivityPanel events={events} pending={pending} connection={connection} open={() => go('audit')} />
       </div>
-
-      {research && research.warnings.length > 0 && (
-        <Panel title="Data and connector warnings">
-          <ul className="content-list">
-            {research.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
-          </ul>
-        </Panel>
-      )}
     </div>
   )
 }
@@ -478,6 +470,7 @@ export default function App() {
     shocks: <ShockView baseline={research.result} result={shock.result} events={shock.events} pending={shock.pending} submit={runShock}
       goResearch={() => go('research')} goAudit={() => go('audit', 'shock')} openEvidence={(id) => openEvidence(id, 'shock')} openBaselineEvidence={openEvidence} />,
     audit: <AuditView runId={scopedShock ? location.shock : location.run} pending={scopedRun.pending} events={scopedRun.events} scopeControl={scopeControl}
+      warnings={scopedShock ? undefined : research.result?.warnings}
       openEvidence={(id) => openEvidence(id, location.scope)}
       openRevision={(run, symbol) => {
         setChoice('')

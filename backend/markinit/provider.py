@@ -9,18 +9,21 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from hashlib import sha256
 from math import isfinite
+from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Self, TypeVar
 
 import httpx
+import tiktoken
 from pydantic import BaseModel, ValidationError
 
 from . import provider_transport as wire
 from .contracts import InferenceTrace, ModelMetrics
-from .free_inference import approved_project, free_only
+from .free_inference import FREE_MODELS, approved_project, free_only
 from .inference_budget import (
     INFERENCE_LEDGER_REQUIRED,
     INFERENCE_PAUSED,
@@ -36,6 +39,8 @@ _MAX_RESPONSE_BYTES = 128_000
 _MAX_RESPONSE_STREAM_BYTES = 512_000
 _MAX_CATALOG_BYTES = 2_000_000
 _MAX_CATALOG_PAGES = 4
+_HARMONY_VOCABULARY_CACHE_KEY = "fb374d419588a4632f3f557e76b4b70aebbca790"
+_HARMONY_VOCABULARY_SHA256 = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
 _CACHE: OrderedDict[str, str] = OrderedDict()
 _CACHE_LOCK = Lock()
 _COOLDOWNS: OrderedDict[str, float] = OrderedDict()
@@ -163,6 +168,29 @@ class _StreamQuotaExhausted(_CoolingDown):
 
 def _digest(*values: object) -> str:
     return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _harmony_encoding(cache_dir: str) -> tiktoken.Encoding | None:
+    # Load only the verified build artifact. Tiktoken would fetch a missing cache entry.
+    path = Path(cache_dir) / _HARMONY_VOCABULARY_CACHE_KEY
+    try:
+        with path.open("rb") as vocabulary:
+            data = vocabulary.read(4_000_001)
+        if sha256(data).hexdigest() == _HARMONY_VOCABULARY_SHA256:
+            return tiktoken.get_encoding("o200k_harmony")
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _input_reservation(config: ProviderConfig, request: dict) -> int:
+    payload = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+    if (config.provider == "groq" and config.model in FREE_MODELS["groq"]
+            and (cache_dir := os.getenv("TIKTOKEN_CACHE_DIR")) and (encoding := _harmony_encoding(cache_dir))):
+        # Count the full schema and request plus room for hosted chat framing.
+        return len(encoding.encode_ordinary(payload)) + 256
+    return len(payload.encode("utf-8")) + 256
 
 
 def _rate_scope(config: ProviderConfig, base: httpx.URL) -> str:
@@ -366,8 +394,7 @@ class _InferenceAttempt:
         output_cap = wire.inference_output_cap(self.provider.config.provider, self.request)
         if output_cap is None:
             raise BudgetDenied(MODEL_OUTPUT_CAP_UNAVAILABLE)
-        # Include the complete serialized request and provider framing margin.
-        input_estimate = len(json.dumps(self.request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 256
+        input_estimate = _input_reservation(self.provider.config, self.request)
         scope = _rate_scope(self.provider.config, wire.base_url(self.provider.config))
         self.reservation = budget.reserve(
             input_estimate, output_cap, provider_scope=scope, project_limits=self.provider.config.project_limits,
