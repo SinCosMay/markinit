@@ -27,6 +27,7 @@ def row_factory(cursor):
 def pool():
     dsn = os.environ["DATABASE_URL"]
     return ConnectionPool(dsn, min_size=0, max_size=4, timeout=8,
+                          check=ConnectionPool.check_connection, max_idle=60, max_lifetime=900,
                           kwargs={"connect_timeout": 8, "prepare_threshold": None},
                           open=True)
 

@@ -2,14 +2,18 @@
 
 import asyncio
 import hmac
+import logging
 import os
 from contextlib import nullcontext
+from functools import wraps
 from hashlib import sha256
 from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
 from pydantic import Field
 
 from .cloud_runs import execute as execute_cloud
@@ -27,6 +31,23 @@ from .universe import COMPANIES
 
 router = APIRouter()
 TERMINAL = {"complete", "failed"}
+log = logging.getLogger(__name__)
+
+
+def retry_archive_read(fn):
+    """Retry a disconnected read once; never repeat a write or inference."""
+    @wraps(fn)
+    def read(*args, **kwargs):
+        for attempt in range(2):
+            try:
+                return fn(*args, **kwargs)
+            except (OperationalError, PoolTimeout) as exc:
+                log.warning("Archive read connection failure (%s), attempt %s", type(exc).__name__, attempt + 1)
+                if attempt:
+                    raise HTTPException(503, "The archive database is temporarily unavailable. Retry shortly.",
+                                        headers={"Retry-After": "2"}) from exc
+    return read
+
 
 
 class ResearchRequest(Contract):
@@ -107,6 +128,7 @@ async def latest_market(symbol: str):
         return None
 
 @router.get("/api/recorded")
+@retry_archive_read
 def recorded(request: Request, symbol: str | None = Query(default=None, pattern=r"^[A-Z0-9]{1,20}$")):
     if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
         return None
@@ -185,6 +207,7 @@ async def retry_judge(source_id: str, request: Request, authorization: str | Non
 
 
 @router.get("/api/research/{run_id}")
+@retry_archive_read
 def research_status(run_id: str, request: Request):
     row = row_for(desk(request), run_id, "research")
     return {key: row[key] for key in ("state", "result", "error")}
@@ -215,6 +238,7 @@ async def run_shock(data: ShockInput, request: Request):
     return {"run_id": run_id, "replayed": False}
 
 @router.get("/api/shocks/{run_id}")
+@retry_archive_read
 def shock_status(run_id: str, request: Request):
     engine = desk(request)
     row = row_for(engine, run_id, "shock")

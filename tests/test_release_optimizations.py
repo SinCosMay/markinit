@@ -295,3 +295,35 @@ def test_public_compact_openings_settle_byte_reservations_without_sharing_messag
     assert captured == ["CompactOpening"] * 3 + ["CompactChallenge"] * 3 + ["CompactJudgment"]
     assert result.thesis.mode == "frontier"
     assert result.metrics.input_tokens == 1_400
+
+
+
+def test_recorded_recovers_from_disconnected_database(monkeypatch, tmp_path):
+    from psycopg import OperationalError
+
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    with TestClient(create_app(str(tmp_path / "retry.sqlite"))) as client:
+        store = client.app.state.desk.store
+        identifier = archive_run(store)
+        latest = store.latest
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OperationalError("SSL connection closed")
+            return latest(*args, **kwargs)
+
+        monkeypatch.setattr(store, "latest", flaky)
+        result = client.get("/api/recorded")
+        assert result.status_code == 200 and result.json()["run_id"] == identifier
+        assert len(calls) == 2
+
+        def unavailable(*args, **kwargs):
+            calls.append(1)
+            raise OperationalError("SSL connection closed")
+
+        monkeypatch.setattr(store, "latest", unavailable)
+        result = client.get("/api/recorded")
+        assert result.status_code == 503 and result.headers["Retry-After"] == "2"
+        assert len(calls) == 4
