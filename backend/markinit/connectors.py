@@ -307,19 +307,25 @@ async def _rss(client: httpx.AsyncClient, feed: _Feed, company: Company) -> list
     return documents
 
 
-async def fetch_rbi_policy_decisions(client: httpx.AsyncClient, *, limit: int = 2) -> list[Document]:
+async def fetch_rbi_policy_decisions(
+    client: httpx.AsyncClient, *, limit: int = 2, release_id: str | None = None,
+) -> list[Document]:
     """Retrieve dated repo changes through links on the fixed RBI policy index."""
     from .evidence import contains_instruction
 
     _, index = await _get(client, _RBI_POLICY)
-    identifiers = list(dict.fromkeys(_RBI_RESOLUTION.findall(index.decode("utf-8", errors="replace"))))[:limit]
+    indexed = dict.fromkeys(_RBI_RESOLUTION.findall(index.decode("utf-8", errors="replace")))
+    if release_id is not None and release_id not in indexed:
+        return []
+    identifiers = [release_id] if release_id is not None else list(indexed)[:limit]
 
     async def decision(identifier: str) -> Document | None:
+        url = _RBI_RELEASE + identifier
         try:
-            source, body = await _get(
-                client, _RBI_RELEASE + identifier,
-            )
+            source, body = await _get(client, url)
         except ConnectorUnavailable:
+            return None
+        if source != url:
             return None
         visible = _plain(body.decode("utf-8", errors="replace"))
         heading = _RBI_DATED_HEADING.search(visible)

@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .desk import Desk
+from .policy_replay import router as policy_replay_router
 from .rate_limit import RunLimiter
 from .research_api import router as research_router
 from .settings import ProviderSettings
@@ -108,6 +109,7 @@ def create_app(db_path: str | None = None, static_path: Path | None = None) -> F
             initialize(request.app)
             return await call_next(request)
 
+    app.include_router(policy_replay_router)
     app.include_router(research_router)
     app.include_router(demo_router)
     app.include_router(voice_router)
