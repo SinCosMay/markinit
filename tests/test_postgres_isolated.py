@@ -116,6 +116,12 @@ def test_public_recording_prefers_price_backed_frontier_run(postgres_store):
     assert store.latest(frontier=True, prefer_priced=True)["id"] == priced
     assert store.latest("TCS", frontier=True, prefer_priced=True)["id"] == unpriced
     assert store.latest(frontier=True, prefer_priced=True, allow_priced=False)["id"] == unpriced
+    assert store.latest(frontier=True, prefer_priced=True, preferred_symbol="TCS")["id"] == priced
+    with store.connect() as conn:
+        payload = {"forecast": {"probability": 0.45}, "market": {"symbol": "TCS"},
+                   "debate": {"thesis": {"mode": "frontier"}}}
+        conn.execute("UPDATE runs SET result=? WHERE id=?", (json.dumps(payload), unpriced))
+    assert store.latest(frontier=True, prefer_priced=True, preferred_symbol="TCS")["id"] == unpriced
 
 
 def test_postgres_rate_limit_is_shared_across_admissions(postgres_store, monkeypatch):

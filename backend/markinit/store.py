@@ -173,7 +173,7 @@ class Store:
 
     def latest(self, symbol: str | None = None, *, frontier: bool = False, prefer_priced: bool = False,
                allow_priced: bool = True, allow_priced_mixed: bool = False,
-               allow_analyst_mixed: bool = False) -> dict | None:
+               allow_analyst_mixed: bool = False, preferred_symbol: str | None = None) -> dict | None:
         with self.connect() as conn:
             row = conn.execute(
                 """SELECT id FROM runs
@@ -207,9 +207,16 @@ class Store:
                      )
                    ORDER BY CASE WHEN ?=1 AND json_extract(result, '$.forecast.probability') IS NOT NULL
                                  THEN CASE WHEN json_extract(result, '$.debate.thesis.mode')='frontier' THEN 0 ELSE 1 END
-                                 ELSE 2 END, created_at DESC LIMIT 1""",
+                                 ELSE 2 END,
+                            CASE WHEN symbol=?
+                                      AND json_extract(result, '$.market') IS NOT NULL
+                                      AND json_extract(result, '$.forecast.probability') IS NOT NULL
+                                      AND json_extract(result, '$.debate.thesis.mode')='frontier'
+                                 THEN 0 ELSE 1 END,
+                            created_at DESC LIMIT 1""",
                 (int(symbol is not None), symbol or "", int(frontier), int(allow_priced_mixed),
-                 int(allow_analyst_mixed and symbol is not None), int(allow_priced), int(prefer_priced)),
+                 int(allow_analyst_mixed and symbol is not None), int(allow_priced), int(prefer_priced),
+                 preferred_symbol or ""),
             ).fetchone()
         return self.get(row["id"]) if row else None
 

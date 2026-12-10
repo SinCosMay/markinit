@@ -117,6 +117,33 @@ def archive_run(store, mode="frontier"):
     return identifier
 
 
+def test_homepage_prefers_price_backed_tcs_and_falls_back_when_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(tmp_path))
+    monkeypatch.setenv("MARKINIT_DISABLE_LIVE_INFERENCE", "1")
+    with TestClient(create_app(str(tmp_path / "desk.sqlite"))) as client:
+        store = client.app.state.desk.store
+        tcs = archive_run(store)
+        newer = store.create("research", "BHARTIARTL")
+
+        def price_archive(identifier, symbol, mode="frontier"):
+            payload = {"market": {"symbol": symbol}, "forecast": {"probability": 0.5},
+                       "debate": {"thesis": {"mode": mode}}}
+            with store.connect() as conn:
+                conn.execute("UPDATE runs SET state='complete', result=? WHERE id=?",
+                             (json.dumps(payload), identifier))
+
+        price_archive(newer, "BHARTIARTL")
+        assert client.get("/api/recorded").json()["run_id"] == newer
+
+        price_archive(tcs, "TCS")
+        assert client.get("/api/recorded").json()["run_id"] == tcs
+        assert client.get("/api/recorded?symbol=BHARTIARTL").json()["run_id"] == newer
+
+        price_archive(tcs, "TCS", "deterministic")
+        assert client.get("/api/recorded").json()["run_id"] == newer
+
+
 def test_recorded_opening_and_voice_are_independent_of_inference(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
     monkeypatch.delenv("MARKINIT_DEEPGRAM_API_KEY", raising=False)

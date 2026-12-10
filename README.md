@@ -10,7 +10,7 @@ This is educational research and simulated allocation. Model output and historic
 
 The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. Live deliberation requires an operator-confirmed Free project. The public router supports Groq GPT-OSS 120B and 20B and the Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models available to the approved project. The audit identifies the actual provider and model at each stage. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
 
-The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens a completed recorded panel without starting inference. The price-history panel offers a separate fictional example when public market data is unavailable.
+The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens the price-backed TCS showcase when its complete recording is available and falls back to another eligible recording if needed. Opening either recording uses zero inference calls. The price-history panel offers a separate fictional example when public market data is unavailable.
 
 ## Chosen vertical and problem statement
 

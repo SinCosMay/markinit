@@ -31,6 +31,7 @@ from .universe import COMPANIES
 
 router = APIRouter()
 TERMINAL = {"complete", "failed"}
+HOMEPAGE_COMPANY = "TCS"
 log = logging.getLogger(__name__)
 
 
@@ -134,7 +135,7 @@ def recorded(request: Request, symbol: str | None = Query(default=None, pattern=
         return None
     engine = desk(request)
     row = engine.store.latest(symbol, frontier=True, prefer_priced=True, allow_priced=public_market_enabled(),
-                              allow_priced_mixed=True)
+                              allow_priced_mixed=True, preferred_symbol=HOMEPAGE_COMPANY if symbol is None else None)
     if row is None and symbol is not None:
         # For an explicitly selected issuer, expose an archived full analyst panel
         # with its honest mixed-mode label if only the judge fell back.
