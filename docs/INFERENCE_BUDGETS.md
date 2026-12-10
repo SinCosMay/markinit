@@ -32,3 +32,37 @@ to 60,000 with `MARKINIT_INFERENCE_MAX_TOTAL_TOKENS_PER_DAY`. Input estimates
 at request admission are deliberately conservative. Model reports reconcile
 admitted estimates and separately record reasoning and provider cache reads
 when supplied. These are subsets of output and input, respectively.
+
+## Free-only public judging
+
+The Vercel entry point requires an operator-confirmed Free project for live
+inference. A catalog listing or a successful key check does not establish the
+account's billing tier. Before activating a project, confirm the provider
+dashboard shows Free with billing disabled. Record the active model quotas
+from that dashboard. Keep production credentials in Vercel server Secrets.
+
+`MARKINIT_FREE_INFERENCE_PROJECTS` is a server-side JSON setting keyed by
+`groq` or `gemini`. Each entry has an `account` identifier, the lowercase
+`key_sha256` of the verified credential, `account_limits` in
+`[RPM, TPM, RPD]` order, and a `model_limits` mapping from official model IDs
+to the same quota tuple. Use the provider organization or project identity
+consistently. Replacing a key requires verifying the Free project and
+updating the fingerprint. Register only models that the account is approved
+to call on its Free plan.
+
+Allowed candidates are Groq GPT-OSS 120B and 20B, and Gemini 3.1 Flash-Lite,
+3.5 Flash-Lite and 3.8 Flash. A missing model or an unverified account stays
+disabled. The ledger checks per-model and aggregate project capacity in one
+transaction. It conservatively counts reserved input and output until tokens
+are reported. Provider cooldowns persist by model; aggregate quota still
+applies as the panel moves to the next approved provider. The compact panel
+can spend at most one additional outbound attempt on failover. The public
+service retains per-run ceilings, a shared daily cap and abuse controls.
+Vercel's public narration endpoint serves existing cached audio in this mode.
+
+Use `scripts/benchmark_free_inference.py` to compare strict response validation,
+distinct openings, directed rebuttals, judgment, latency and metering on
+identical synthetic inputs. Its `--catalog` option only reads availability.
+Groq's response headers report RPD and TPM. The account dashboard also shows
+RPM. Gemini lacks the same response quota headers and its per-model values
+should come from Google AI Studio. [Groq rate limits](https://console.groq.com/docs/rate-limits) · [Gemini rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)

@@ -184,6 +184,9 @@ class Thesis(Contract):
 
 class InferenceTrace(Contract):
     source: Literal["live", "cache", "fallback"]
+    attempted: bool = False
+    request_limit_per_day: int | None = None
+    token_limit_per_minute: int | None = None
     provider: str | None = None
     model: str | None = None
     latency_ms: int | None = None

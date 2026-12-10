@@ -71,6 +71,14 @@ def initialize_inference_ledger(conn: sqlite3.Connection) -> None:
             reservation_id BIGINT PRIMARY KEY, scope TEXT NOT NULL, at DOUBLE PRECISION NOT NULL
         );
         CREATE INDEX IF NOT EXISTS inference_project_scope ON inference_project_usage(scope, at);
+        CREATE TABLE IF NOT EXISTS inference_quota_usage (
+            reservation_id BIGINT NOT NULL, scope TEXT NOT NULL, at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY (reservation_id, scope)
+        );
+        CREATE INDEX IF NOT EXISTS inference_quota_scope ON inference_quota_usage(scope, at);
+        INSERT OR IGNORE INTO inference_quota_usage SELECT reservation_id, scope, at
+            FROM inference_project_usage;
+        DELETE FROM inference_project_usage;
         CREATE TABLE IF NOT EXISTS inference_breaker (scope TEXT NOT NULL, at DOUBLE PRECISION NOT NULL);
     """)
 
@@ -238,8 +246,8 @@ class InferenceBudget:
                 conn.execute("DELETE FROM inference_panels WHERE run_id=?", (self._run_id,))
 
     def reserve(self, input_tokens: int, output_tokens: int, *, provider_scope: str | None = None,
-                project_limits: tuple[int, int, int] | None = None,
-                prices: tuple[float | None, float | None] = (None, None)) -> InferenceReservation:
+                project_limits: tuple[int, int, int] | None = None, model_scope: str | None = None,
+                model_limits: tuple[int, int, int] | None = None, prices: tuple[float | None, float | None] = (None, None)) -> InferenceReservation:
         if live_inference_disabled():
             raise BudgetDenied(INFERENCE_PAUSED)
         if type(input_tokens) is not int or type(output_tokens) is not int or min(input_tokens, output_tokens) < 1:
@@ -249,29 +257,18 @@ class InferenceBudget:
         limits = self._limits
         request = (1, input_tokens, output_tokens)
         with self._transaction() as conn:
-            if provider_scope and conn.execute(
-                "SELECT 1 FROM inference_cooldowns WHERE scope=? AND expires>?",
-                (provider_scope, datetime.now(UTC).timestamp()),
-            ).fetchone():
-                raise BudgetDenied("Provider is in a shared rate-limit cooldown")
             now = datetime.now(UTC)
+            tick = now.timestamp()
             day = now.date().isoformat()
-            if project_limits and provider_scope:
-                rpm, tpm, rpd = project_limits
-                recent = conn.execute("""
-                    SELECT COUNT(*), COALESCE(SUM(CASE
-                        WHEN actual_input IS NOT NULL AND actual_output IS NOT NULL THEN actual_input
-                        ELSE MAX(reserved_input, COALESCE(actual_input, 0))
-                    END), 0)
-                    FROM inference_project_usage p JOIN inference_reservations r ON p.reservation_id=r.id
-                    WHERE p.scope=? AND p.at>?
-                """, (provider_scope, now.timestamp() - 60)).fetchone()
-                daily = conn.execute("""
-                    SELECT COUNT(*) FROM inference_project_usage
-                    WHERE scope=? AND at>?
-                """, (provider_scope, now.timestamp() - 86_400)).fetchone()[0]
-                if recent[0] >= rpm or recent[1] + input_tokens > tpm or daily >= rpd:
-                    raise BudgetDenied("Gemini project admission limit reached")
+            scopes = []
+            for scope, rule, layer in ((provider_scope, project_limits, "project"), (model_scope, model_limits, "model")):
+                if not scope:
+                    continue
+                if conn.execute("SELECT 1 FROM inference_cooldowns WHERE scope=? AND expires>?", (scope, tick)).fetchone():
+                    raise BudgetDenied("Provider is in a shared rate-limit cooldown")
+                if rule:
+                    self._check_quota(conn, scope, rule, layer, tick, input_tokens + output_tokens)
+                    scopes.append(scope)
             panel = conn.execute("""
                 SELECT day, requests, input_tokens, output_tokens, expires FROM inference_panels WHERE run_id=?
             """, (self._run_id,)).fetchone()
@@ -292,11 +289,27 @@ class InferenceBudget:
                 (day, self._run_id, input_tokens, output_tokens),
             )
             identifier = row.fetchone()[0] if self._postgres else row.lastrowid
-            if provider_scope and project_limits:
-                conn.execute("DELETE FROM inference_project_usage WHERE at<?", (now.timestamp() - 86_400,))
-                conn.execute("INSERT INTO inference_project_usage VALUES (?, ?, ?)",
-                             (identifier, provider_scope, now.timestamp()))
+            if scopes:
+                conn.execute("DELETE FROM inference_quota_usage WHERE at<?", (tick - 86_400,))
+                conn.executemany("INSERT INTO inference_quota_usage VALUES (?, ?, ?)",
+                                 [(identifier, scope, tick) for scope in dict.fromkeys(scopes)])
             return InferenceReservation(identifier, input_tokens, output_tokens)
+
+    @staticmethod
+    def _check_quota(conn, scope, rule, layer, tick, tokens):
+        rpm, tpm, rpd = rule
+        recent = conn.execute("""
+            SELECT COUNT(*), COALESCE(SUM(CASE
+                WHEN actual_input IS NOT NULL AND actual_output IS NOT NULL THEN actual_input + actual_output
+                ELSE MAX(reserved_input, COALESCE(actual_input, 0)) + MAX(reserved_output, COALESCE(actual_output, 0))
+            END), 0)
+            FROM inference_quota_usage p JOIN inference_reservations r ON p.reservation_id=r.id
+            WHERE p.scope=? AND p.at>?
+        """, (scope, tick - 60)).fetchone()
+        daily = conn.execute("SELECT COUNT(*) FROM inference_quota_usage WHERE scope=? AND at>?",
+                             (scope, tick - 86_400)).fetchone()[0]
+        if recent[0] >= rpm or recent[1] + tokens > tpm or daily >= rpd:
+            raise BudgetDenied(f"Provider {layer} admission limit reached")
 
     def settle(
         self, reservation: InferenceReservation, input_tokens: int | None, output_tokens: int | None,

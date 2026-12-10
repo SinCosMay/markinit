@@ -18,10 +18,10 @@ except ImportError:  # Local persistence requires POSIX filesystem permissions a
     fcntl = None
 
 from .contracts import Contract
-from .free_inference import approved_project, free_only
+from .free_inference import FREE_MODELS, approved_project, free_only
 from .provider import ProviderConfig
 
-ProviderId = Literal["openai", "chatgpt", "anthropic", "gemini", "gemini-adc", "openrouter", "compatible"]
+ProviderId = Literal["openai", "chatgpt", "anthropic", "gemini", "gemini-adc", "openrouter", "groq", "compatible"]
 ModelRole = Literal["bull", "bear", "quant", "skeptic", "judge", "extraction", "verification", "explanation"]
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 VAULT_LIMIT = 256_000
@@ -62,6 +62,7 @@ CATALOG = {
                ("MARKINIT_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "gemini-adc": ("Google Gemini account", ("application_default",),
                    "https://generativelanguage.googleapis.com/v1beta", ()),
+    "groq": ("Groq", ("api_key",), "https://api.groq.com/openai/v1", ("MARKINIT_GROQ_API_KEY", "GROQ_API_KEY")),
     "openrouter": ("OpenRouter", ("api_key",), "https://openrouter.ai/api/v1",
                    ("MARKINIT_OPENROUTER_API_KEY", "OPENROUTER_API_KEY")),
     "compatible": ("OpenAI-compatible API", ("api_key",), "", ("MARKINIT_COMPATIBLE_API_KEY",)),
@@ -281,6 +282,15 @@ class ProviderSettings:
         if provider in CATALOG and provider not in account_providers and model:
             effort = os.getenv("MARKINIT_DEFAULT_REASONING_EFFORT", "").strip()
             default = ModelChoice(provider=provider, model=model, effort=effort if effort in EFFORTS else None)
+        if free_only() and (not default or not (
+                (profile := approved_project(provider, self.key(provider))) and model in profile.model_limits
+        )):
+            default = next((
+                ModelChoice(provider=name, model=preferred)
+                for name, models in FREE_MODELS.items()
+                if (account := approved_project(name, self.key(name)))
+                for preferred in models if preferred in account.model_limits
+            ), None)
         for role in ModelRole.__args__:
             prefix = f"MARKINIT_{role.upper()}"
             role_provider = os.getenv(f"{prefix}_PROVIDER", provider)
@@ -380,6 +390,10 @@ class ProviderSettings:
             account = approved_project(provider, key)
             if not account or model not in account.model_limits:
                 return None
+            if provider == "groq" or model == "gemini-3.8-flash":
+                effort = effort if effort in {"low", "medium", "high"} else "low"
+            else:
+                effort = effort or "minimal"
             return replace(defaults, reasoning_effort=effort, quota_project=account.account,
                            project_limits=account.account_limits, model_limits=account.model_limits[model])
         if provider == "gemini" and self.public:
@@ -422,6 +436,22 @@ class ProviderSettings:
         for role, value in choices.items():
             config = profiles[value.provider, value.model, value.effort]
             configurations[role] = config if isinstance(config, ProviderConfig) else None
+        if free_only():
+            alternatives = []
+            for provider, models in FREE_MODELS.items():
+                for model in models:
+                    if candidate := await self.config(provider, model):
+                        alternatives.append(candidate)
+            if not configurations.get("default") and alternatives:
+                configurations["default"] = alternatives[0]
+            for role, base in configurations.items():
+                if base is None:
+                    continue
+                next_profile = None
+                for option in reversed(alternatives):
+                    if (option.provider, option.model) != (base.provider, base.model):
+                        next_profile = replace(option, fallback=next_profile)
+                configurations[role] = replace(base, fallback=next_profile)
         return configurations
 
     def view(self, allow_local: bool = True) -> dict:

@@ -210,7 +210,7 @@ class _CompactPanel:
         self.issuer_ids = [key for key, card in registry.items() if company.symbol in card.evidence.symbols]
         self.messages: list[Argument] = []
         self.traces: list[InferenceTrace] = []
-        self._switched: set[ProviderConfig] = set()
+        self._active: dict[ProviderConfig, ProviderConfig] = {}
         self._retry_used = False
         self.statistic_en, self.statistic_hi = _forecast_statement(forecast)
 
@@ -248,9 +248,9 @@ class _CompactPanel:
 
     async def call(self, clients, role, task, schema, data, ids):
         config = self.configs[role]
-        provider = clients.get(config.fallback if config and config in self._switched else config)
+        active = self._active.get(config, config)
         audit: list[InferenceTrace] = []
-        if provider is None:
+        if not active:
             trace = InferenceTrace(source="fallback", failure="No configured model connection")
             self.traces.append(trace)
             return None, trace
@@ -262,24 +262,26 @@ class _CompactPanel:
         arguments = {
             "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
         } | data
-        response = await provider.resolve(f"{_PROMPT} {task}", arguments, schema, validate, record=audit.append)
-        trace = audit[-1]
-        transient = (trace.failure or "").startswith((
-            "Provider returned HTTP 429", "Provider returned HTTP 500", "Provider returned HTTP 502",
-            "Provider returned HTTP 503", "Provider returned HTTP 504", "Provider deadline exceeded",
-            "Provider connection failed", "Provider is in a shared", "Gemini project admission limit",
-            "Provider is cooling down",
-        ))
-        if (config and config.fallback and provider is clients[config] and response is None
-                and transient and not self._retry_used and config.fallback in clients):
-            self._retry_used = True
-            self._switched.add(config)
-            await self.emit(RunEvent(actor=role, stage="provider", state="degraded",
-                                    message="Primary project unavailable. Continuing on the configured fallback.", inference=trace))
-            response = await clients[config.fallback].resolve(
-                f"{_PROMPT} {task}", arguments, schema, validate, record=audit.append,
-            )
+        instructions = f"{_PROMPT} {task}"
+        while active:
+            response = await clients[active].resolve(instructions, arguments, schema, validate, record=audit.append)
             trace = audit[-1]
+            transient = (trace.failure or "").startswith((
+                "Provider returned HTTP 429", "Provider returned HTTP 500", "Provider returned HTTP 502",
+                "Provider returned HTTP 503", "Provider returned HTTP 504", "Provider deadline exceeded",
+                "Provider connection failed", "Provider is in a shared", "Provider project admission limit",
+                "Provider model admission limit", "Provider is cooling down",
+            ))
+            alternate = active.fallback
+            if response is not None or not transient or not alternate or (trace.attempted and self._retry_used):
+                break
+            self._retry_used |= trace.attempted
+            self._active[config] = alternate
+            active = alternate
+            await self.emit(RunEvent(
+                actor=role, stage="provider", state="degraded", message="Continuing on the next configured model.",
+                inference=trace,
+            ))
         self.traces.append(trace)
         return response, trace
 
@@ -418,11 +420,10 @@ class _CompactPanel:
         quant = self.create("quant", 1, _stance(self.forecast.probability), self.statistic_en, ())
         await self.add(quant, "forecast")
         async with AsyncExitStack() as stack:
-            profiles = {config for config in self.configs.values() if config}
-            profiles.update(config.fallback for config in tuple(profiles) if config.fallback)
+            profiles = {option for config in self.configs.values() for option in _provider_chain(config)}
             clients = {
                 config: await stack.enter_async_context(provider_factory(
-                    replace(config, max_output_tokens=min(config.max_output_tokens, 256)), budget=budget,
+                    replace(config, max_output_tokens=_compact_output_cap(config)), budget=budget,
                 ))
                 for config in profiles
             }
@@ -444,6 +445,16 @@ class _CompactPanel:
             thesis = await self.judgment(clients, finalists, quant)
             snapshots = [client.snapshot() for client in clients.values()]
         return Debate(arguments=self.messages, metrics=_combined_metrics(snapshots), thesis=thesis)
+
+
+def _provider_chain(config: ProviderConfig | None):
+    while config:
+        yield config
+        config = config.fallback
+
+
+def _compact_output_cap(config: ProviderConfig) -> int:
+    return min(config.max_output_tokens, 352 if config.provider == "groq" else 256)
 
 
 async def deliberate_compact(
@@ -474,7 +485,9 @@ async def deliberate_compact(
     panel = _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids)
     if hold_panel and budget:
         try:
-            with budget.panel(requests=8 if any(config and config.fallback for config in configs.values()) else 7):
+            requests = 8 if any(config and config.fallback for config in configs.values()) else 7
+            cap = max(_compact_output_cap(option) for config in configs.values() for option in _provider_chain(config))
+            with budget.panel(requests=requests, output_cap=cap):
                 return await panel.run(budget, provider_factory, adaptive=False)
         except BudgetDenied as exc:
             await emit(RunEvent(actor="desk", stage="inference", state="degraded",

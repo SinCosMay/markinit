@@ -4,7 +4,7 @@ Markinit helps you research an Indian stock and see which sources support the an
 
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
 
-The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. A server-side Gemini connection supports live deliberation within a daily budget. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
+The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. Live deliberation requires an operator-confirmed Free project. The public router supports Groq GPT-OSS 120B and 20B and the Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models available to the approved project. The audit identifies the actual provider and model at each stage. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
 
 The [final verification report](docs/FINAL_VERIFICATION.md) links measured production runs and separates public checks, private price replay, synthetic controls and the independent sealed evaluation. The homepage opens a completed recorded panel without starting inference. The price-history panel offers a separate fictional example when public market data is unavailable.
 
@@ -113,7 +113,7 @@ The offline suite uses synthetic cases and mocked provider responses. The privat
 
 - Forecasts use price returns. Unadjusted closes can include split or dividend effects. Historical validation has few independent windows, and calibration can drift.
 - Corroboration is conservative. The previous independent 48-case evaluation withheld all 18 supported submissions, as well as all 30 unsupported ones. Reviewed official-source patterns and their limits are covered by the open verification suite. News summaries and exchange excerpts cover the supplied text.
-- An authorized ChatGPT account completed the local RELIANCE panel. Public inference uses Gemini 3.1 Flash-Lite with a durable daily budget. The results label shows when inference is recorded, fully live, mixed or deterministic. [Production measurements](docs/FINAL_VERIFICATION.md)
+- An authorized ChatGPT account completed the local RELIANCE panel. Earlier public recordings used Gemini 3.1 Flash-Lite. Current inference requires a verified Free project and uses durable model, account and service limits. The results label shows when inference is recorded, fully live, mixed or deterministic. [Production measurements](docs/FINAL_VERIFICATION.md)
 - New application code was written for the hackathon with OpenAI Codex in T3 Code and ChatGPT (GPT-6.2) assisted development directly on Arch after Codex quota was exhausted. Implementation and review ran in separate worktrees. Standard open-source dependencies are described in the package manifests.
 
 ## Automated quality checks

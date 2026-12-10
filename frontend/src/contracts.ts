@@ -143,7 +143,7 @@ export interface ModelMetrics {
   estimated_cost_usd: number | null
 }
 
-export type ProviderId = 'openai' | 'chatgpt' | 'anthropic' | 'gemini' | 'gemini-adc' | 'openrouter' | 'compatible'
+export type ProviderId = 'openai' | 'chatgpt' | 'anthropic' | 'gemini' | 'gemini-adc' | 'openrouter' | 'groq' | 'compatible'
 export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 export type ModelRole = Role | 'extraction' | 'verification' | 'explanation'
 

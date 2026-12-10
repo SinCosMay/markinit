@@ -166,7 +166,14 @@ def _rate_scope(config: ProviderConfig, base: httpx.URL) -> str:
     quota_project = config.quota_project if config.provider in {"gemini", "gemini-adc"} else None
     if quota_project:
         return _digest("gemini-project", quota_project)
+    if config.provider == "groq" and config.quota_project:
+        return _digest("groq-organization", config.quota_project)
     return _digest(config.provider, str(base), config.rate_key or quota_project or config.api_key)
+
+
+def _model_scope(config: ProviderConfig, base: httpx.URL) -> str:
+    account = _rate_scope(config, base)
+    return _digest(account, config.model) if config.model_limits else account
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -228,7 +235,7 @@ async def _exchange(
     headers = wire.headers(config)
     if stream:
         headers["Accept"] = "text/event-stream"
-    scope = _rate_scope(config, base)
+    scope = _model_scope(config, base)
     if _cooldown(scope):
         raise _CoolingDown("Provider is temporarily rate limited")
     if deadline <= monotonic():
@@ -326,6 +333,8 @@ class _InferenceAttempt:
     usage: tuple[int | None, int | None, float | None] | None = None
     failure: str | None = None
     request_id: str | None = None
+    request_limit_per_day: int | None = None
+    token_limit_per_minute: int | None = None
     response_id: str | None = None
     response_model: str | None = None
     reported_cost: float | None = None
@@ -336,6 +345,12 @@ class _InferenceAttempt:
         identifier = headers.get("x-request-id") or headers.get("request-id")
         if identifier and re.fullmatch(r"[A-Za-z0-9_.:-]{4,128}", identifier):
             self.request_id = identifier
+        if self.provider.config.provider == "groq":
+            for header, name in (("x-ratelimit-limit-requests", "request_limit_per_day"),
+                                 ("x-ratelimit-limit-tokens", "token_limit_per_minute")):
+                value = headers.get(header, "")
+                if 0 < len(value) <= 8 and value.isascii() and value.isdigit():
+                    setattr(self, name, int(value))
 
     def admit(self) -> None:
         budget = self.provider._budget
@@ -351,7 +366,8 @@ class _InferenceAttempt:
         scope = _rate_scope(self.provider.config, wire.base_url(self.provider.config))
         self.reservation = budget.reserve(
             input_estimate, output_cap, provider_scope=scope, project_limits=self.provider.config.project_limits,
-            prices=(self.provider.config.input_usd_per_million, self.provider.config.output_usd_per_million),
+            model_scope=_model_scope(self.provider.config, wire.base_url(self.provider.config)),
+            model_limits=self.provider.config.model_limits, prices=(self.provider.config.input_usd_per_million, self.provider.config.output_usd_per_million),
         )
 
     def mark_sent(self) -> None:
@@ -393,12 +409,13 @@ class _InferenceAttempt:
         provider.metrics.latency_ms += elapsed
         input_tokens, output_tokens, cost = self.usage or (None, None, None)
         return {
-            "source": "live" if self.accepted else "fallback", "latency_ms": elapsed,
+            "source": "live" if self.accepted else "fallback", "latency_ms": elapsed, "attempted": self.sent,
             "input_tokens": input_tokens, "output_tokens": output_tokens, "estimated_cost_usd": cost,
             "reported_cost_usd": self.reported_cost, "reasoning_tokens": self.reasoning_tokens,
             "provider_cached_input_tokens": self.cached_input_tokens,
             "failure": self.failure if self.accepted or self.failure else "Provider call interrupted",
             "request_id": self.request_id, "response_id": self.response_id, "response_model": self.response_model,
+            "request_limit_per_day": self.request_limit_per_day, "token_limit_per_minute": self.token_limit_per_minute,
         }
 
 
@@ -525,7 +542,7 @@ class StructuredProvider:
                                  or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429):
                 retry = _retry_after(exc.response.headers.get("retry-after")) if isinstance(exc, httpx.HTTPStatusError) else None
                 try:
-                    self._budget.defer_provider(_rate_scope(self.config, base), retry or 60)
+                    self._budget.defer_provider(_model_scope(self.config, base), retry or 60)
                 except BudgetDenied:
                     attempt.failure += ". Shared cooldown could not be recorded."
             elif self._budget and (
@@ -533,7 +550,7 @@ class StructuredProvider:
                 or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {500, 502, 503, 504}
             ):
                 try:
-                    self._budget.record_transient_failure(_rate_scope(self.config, base))
+                    self._budget.record_transient_failure(_model_scope(self.config, base))
                 except BudgetDenied:
                     attempt.failure += ". Circuit status could not be recorded."
             return None
@@ -575,7 +592,9 @@ class StructuredProvider:
 
         if free_only():
             account = approved_project(self.config.provider, self.config.api_key)
-            if not account or self.config.model not in account.model_limits:
+            if not (account and self._budget and self.config.quota_project == account.account
+                    and self.config.project_limits == account.account_limits and self.config.model_limits
+                    and self.config.model_limits == account.model_limits.get(self.config.model)):
                 finish(failure="Model has no verified Free plan configuration")
                 return None
 

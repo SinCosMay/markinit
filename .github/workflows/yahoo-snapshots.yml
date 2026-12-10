@@ -50,6 +50,8 @@ jobs:
         if: ${{ steps.snapshots.outputs.publish == 'true' }}
         env:
           VERCEL_TOKEN: ${{ secrets.MARKINIT_VERCEL_TOKEN }}
+          DEFAULT_PROVIDER: ${{ vars.MARKINIT_DEFAULT_PROVIDER || 'groq' }}
+          GROQ_MODEL: ${{ vars.MARKINIT_GROQ_MODEL || 'openai/gpt-oss-120b' }}
         run: |
           : "${VERCEL_TOKEN:?Missing Markinit deployment token}"
           : "${VERCEL_PROJECT_ID:?Missing Markinit deployment project}"
@@ -58,13 +60,11 @@ jobs:
           npx --yes vercel@68.9.0 deploy --prod --yes --token "$VERCEL_TOKEN" \
             --env "MARKINIT_RELEASE=$GITHUB_SHA" \
             --env MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR=authorized_market \
-            --env MARKINIT_DEFAULT_PROVIDER=gemini --env MARKINIT_GEMINI_MODEL=gemini-3.1-flash-lite \
+            --env "MARKINIT_DEFAULT_PROVIDER=$DEFAULT_PROVIDER" --env "MARKINIT_GROQ_MODEL=$GROQ_MODEL" \
+            --env MARKINIT_GEMINI_MODEL=gemini-3.1-flash-lite \
             --env MARKINIT_DEFAULT_REASONING_EFFORT=minimal --env MARKINIT_PUBLIC_MACRO_DEBATE=1 \
             --env MARKINIT_RBI_POLICY_RESOLUTIONS=1 --env MARKINIT_MODEL_TIMEOUT_SECONDS=20 \
-            --env MARKINIT_DEBATE_TIMEOUT_SECONDS=35 --env MARKINIT_GEMINI_INPUT_USD_PER_MILLION=0.25 \
-            --env MARKINIT_GEMINI_OUTPUT_USD_PER_MILLION=1.50 \
-            --env MARKINIT_INFERENCE_MAX_REQUESTS_PER_DAY=42 \
-            --env MARKINIT_INFERENCE_MAX_TOTAL_TOKENS_PER_DAY=30000 \
-            --env MARKINIT_INFERENCE_MAX_OUTPUT_TOKENS_PER_DAY=10000 \
-            --env MARKINIT_INFERENCE_DAILY_MICROUSD=45000 \
-            --env MARKINIT_INFERENCE_MICROUSD_PER_TOKEN_CEILING=1.50
+            --env MARKINIT_DEBATE_TIMEOUT_SECONDS=55 \
+            --env MARKINIT_INFERENCE_MAX_REQUESTS_PER_DAY=120 \
+            --env MARKINIT_INFERENCE_MAX_TOTAL_TOKENS_PER_DAY=60000 \
+            --env MARKINIT_INFERENCE_MAX_OUTPUT_TOKENS_PER_DAY=24000

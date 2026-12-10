@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import lru_cache
 from hashlib import sha256
 from json import dumps
 from pathlib import Path
@@ -50,6 +51,15 @@ from .universe import COMPANIES
 log = logging.getLogger(__name__)
 INVALID = {"contradicted", "withdrawn", "quarantined", "unverified"}
 AgentEvent = Callable[[RunEvent], Awaitable[None]]
+
+
+@lru_cache(maxsize=1)
+def analysis_revision() -> str:
+    digest = sha256()
+    for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def application_commit() -> str:
@@ -305,9 +315,10 @@ class Desk:
     def research_fingerprint(self, symbol, evidence, markets):
         profiles = self.settings.view(allow_local=False)
         return sha256(dumps({
-            "symbol": symbol, "analysis": self.release,
+            "symbol": symbol, "analysis": analysis_revision(),
             "default_model": profiles["default"], "roles": profiles["roles"],
             "connected": sorted(entry["id"] for entry in profiles["providers"] if entry["connected"]),
+            "free_inference": os.getenv("MARKINIT_FREE_INFERENCE_PROJECTS"),
             "gemini_projects": [
                 os.getenv("MARKINIT_GEMINI_PROJECT"), os.getenv("MARKINIT_GEMINI_FALLBACK_PROJECT"),
                 bool(os.getenv("MARKINIT_GEMINI_FALLBACK_API_KEY")),

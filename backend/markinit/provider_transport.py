@@ -16,6 +16,7 @@ _BASE_URLS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "gemini-adc": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    "groq": "https://api.groq.com/openai/v1",
 }
 _GEMINI = {"gemini", "gemini-adc"}
 
@@ -98,7 +99,7 @@ def inference_output_cap(provider: str, request: dict) -> int | None:
         return None
     if provider in _GEMINI:
         return request["generationConfig"]["maxOutputTokens"]
-    if provider == "openai":
+    if provider in {"openai", "groq"}:
         return request["max_completion_tokens"]
     return request["max_tokens"]
 
@@ -173,6 +174,9 @@ def inference_request(
     }
     if provider == "openai":
         request.update(max_completion_tokens=config.max_output_tokens, store=False)
+    elif provider == "groq":
+        request["max_completion_tokens"] = config.max_output_tokens
+        request["include_reasoning"] = False
     else:
         request["max_tokens"] = config.max_output_tokens
     if provider == "openrouter":
@@ -380,6 +384,8 @@ def _catalog_row(provider: str, row: dict) -> tuple[str | None, str | None, tupl
         return model, row.get("name"), efforts
     if provider == "openai":
         return model, None, _openai_efforts(model)
+    if provider == "groq":
+        return model, None, _LOW_HIGH if model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"} else ()
     return model, row.get("name"), ()
 
 
