@@ -327,3 +327,34 @@ def test_recorded_recovers_from_disconnected_database(monkeypatch, tmp_path):
         result = client.get("/api/recorded")
         assert result.status_code == 503 and result.headers["Retry-After"] == "2"
         assert len(calls) == 4
+
+
+
+def test_gnani_narration_cache_and_credit_cap(monkeypatch, tmp_path):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.setenv("MARKINIT_FREE_INFERENCE_ONLY", "1")
+    monkeypatch.setenv("GNANI_API_KEY", "fixture-key")
+    calls = []
+
+    async def speech(text, language, key):
+        assert key == "fixture-key"
+        calls.append(language)
+        return b"ID3fixture"
+
+    monkeypatch.setattr(voice, "synthesize_gnani", speech)
+    with TestClient(create_app(str(tmp_path / "gnani.sqlite"))) as client:
+        store = client.app.state.desk.store
+        identifier = archive_run(store)
+        assert client.get("/api/voice/languages").json() == ["en", "hi"]
+        endpoint = f"/api/voice/research/{identifier}/en"
+        first = client.post(endpoint, json={})
+        second = client.post(endpoint, json={})
+        assert first.status_code == second.status_code == 200
+        assert first.content == second.content == b"ID3fixture"
+        assert calls == ["en"]
+        with store.connect() as conn:
+            assert conn.execute("SELECT attempts FROM voice_credit_usage").fetchone()[0] == 1
+            conn.execute("UPDATE voice_credit_usage SET attempts=24")
+        assert client.post(endpoint, json={}).status_code == 200
+        assert client.post(f"/api/voice/research/{identifier}/hi", json={}).status_code == 429
+        assert calls == ["en"]

@@ -74,6 +74,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS voice_cache (key TEXT PRIMARY KEY, created_at TEXT NOT NULL, audio BYTEA NOT NULL);
                 CREATE TABLE IF NOT EXISTS voice_leases (key TEXT PRIMARY KEY, expires TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS voice_requests (day TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_credit_usage (provider TEXT PRIMARY KEY, attempts INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS paper_marks (
                     day TEXT PRIMARY KEY, equity REAL NOT NULL,
                     weights TEXT NOT NULL, prices TEXT NOT NULL, allocation TEXT
