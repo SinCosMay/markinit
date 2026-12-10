@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import os
 from contextlib import nullcontext
+from hashlib import sha256
 from time import monotonic
 from uuid import uuid4
 
@@ -146,6 +147,37 @@ async def run_research(data: ResearchRequest, request: Request):
     source = engine.store.replay_source(run_id) if cloud else None
     return {"run_id": source or run_id, "replayed": source is not None}
 
+@router.post("/api/research/{source_id}/retry-judge", status_code=202)
+async def retry_judge(source_id: str, request: Request, authorization: str | None = Header(default=None)):
+    require_operator(authorization)
+    if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
+        raise HTTPException(404, "Endpoint unavailable.")
+    engine = desk(request)
+    source = row_for(engine, source_id, "research")
+    if not source["result"] or source["id"] != source_id:
+        raise HTTPException(409, "A complete original research record is required.")
+    # Deduplicate repeated operator submissions, including a lost HTTP reply.
+    run_id = sha256(f"judge-recovery:{source_id}".encode()).hexdigest()[:32]
+    with run_slot(request, source["symbol"], run_id) if engine.store.postgres else nullcontext():
+        existing = engine.store.get(run_id)
+        if existing:
+            if existing["kind"] != "research" or existing["baseline_id"] != source_id:
+                raise HTTPException(409, "Recovery identifier is already in use.")
+            return {"run_id": run_id, "replayed": True}
+        if not engine.store.postgres:
+            budget(request)
+        engine.store.create("research", source["symbol"], source_id, run_id=run_id)
+
+        async def task():
+            await engine.recover_judge(run_id, source_id)
+
+        if engine.store.postgres:
+            await execute_cloud(engine, run_id, task)
+        else:
+            engine.schedule(run_id, task)
+    return {"run_id": run_id, "replayed": False}
+
+
 @router.get("/api/research/{run_id}")
 def research_status(run_id: str, request: Request):
     row = row_for(desk(request), run_id, "research")
@@ -278,6 +310,14 @@ def market_input(run_id: str, node_id: str, request: Request):
         raise HTTPException(404, "No market snapshot for this node.")
     return series
 
+def require_operator(authorization: str | None):
+    key = os.getenv("MARKINIT_ADMIN_TOKEN")
+    if not key or not authorization or not hmac.compare_digest(
+        authorization.encode(), f"Bearer {key}".encode()
+    ):
+        raise HTTPException(404, "Endpoint unavailable.")
+
+
 @router.post("/api/evidence/{evidence_id}/withdraw")
 async def withdraw(
     evidence_id: str, data: Withdrawal, request: Request,
@@ -285,11 +325,7 @@ async def withdraw(
 ):
     if desk(request).store.postgres:
         raise HTTPException(404, "Endpoint unavailable.")
-    key = os.getenv("MARKINIT_ADMIN_TOKEN")
-    if not key or not authorization or not hmac.compare_digest(
-        authorization.encode(), f"Bearer {key}".encode()
-    ):
-        raise HTTPException(404, "Endpoint unavailable.")
+    require_operator(authorization)
     try:
         revision_id, affected = await desk(request).withdraw(evidence_id, data.reason)
     except KeyError:

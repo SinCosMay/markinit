@@ -214,6 +214,7 @@ export interface RunEvent {
   message: string
   argument: Argument | null
   inference?: InferenceTrace | null
+  archived_from?: string | null
 }
 
 export interface ShockRequest {

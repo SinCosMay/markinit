@@ -240,13 +240,21 @@ class _CompactPanel:
             challenges=list(challenges), revises=revises,
         )
 
-    async def add(self, argument: Argument, stage: str, trace: InferenceTrace | None = None):
+    async def add(
+        self, argument: Argument, stage: str, trace: InferenceTrace | None = None, *, message="Recorded argument",
+    ):
         self.messages.append(argument)
         await self.emit(RunEvent(
             actor=argument.role, stage=stage,
             state="degraded" if trace and trace.source == "fallback" else "complete",
-            message="Recorded argument", argument=argument, inference=trace,
+            message=message, argument=argument, inference=trace,
         ))
+
+    def inputs(self, data, ids):
+        scope = "issuer/macro" if self.issuer_ids else "macro only; no company-specific facts"
+        return {
+            "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
+        } | data
 
     async def call(self, clients, role, task, schema, data, ids):
         config = self.configs[role]
@@ -260,10 +268,7 @@ class _CompactPanel:
         def validate(answer):
             _validate_reply(answer, ids)
 
-        scope = "issuer/macro" if self.issuer_ids else "macro only; no company-specific facts"
-        arguments = {
-            "company": self.company.symbol, "sector": self.company.sector, "scope": scope, "facts": self.cards(ids),
-        } | data
+        arguments = self.inputs(data, ids)
         instructions = f"{_PROMPT} {task}"
         while active:
             response = await clients[(active, role == "judge")].resolve(instructions, arguments, schema, validate, record=audit.append)
@@ -318,17 +323,21 @@ class _CompactPanel:
         await self.add(item, "analysis", trace)
         return frame, item
 
+    def rebuttal_context(self, own: CompactOpening, opposite: CompactOpening):
+        ids = _ordered_ids([*opposite.facts, *own.facts], (), self.registry) or self.default_ids[:1]
+        return ids, {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}
+
     async def rebut(self, clients, role: Role, own_position: _Opening, peer_position: _Opening) -> _Finalist:
         own, original = own_position
         opposite, target = peer_position
-        ids = _ordered_ids([*opposite.facts, *own.facts], (), self.registry) or self.default_ids[:1]
+        ids, context = self.rebuttal_context(own, opposite)
         response, trace = await self.call(
             clients, role,
             _LENSES[role] + " Challenge one specific peer assumption. Revise your own view only if "
             "the peer argument changes your stance, relied-on facts or conditions. Otherwise change is null. "
             "Use at most 20 words for the objection and 25 for your revised view. Cite at most two IDs per field.",
             CompactChallenge,
-            {"own": [own.text, own.facts], "peer": [opposite.text, opposite.facts]}, ids,
+            context, ids,
         )
         critique = response or CompactChallenge(
             text="What evidence would change this view?", facts=[], change=None,
@@ -393,7 +402,6 @@ class _CompactPanel:
 
     async def judgment(self, clients, finalists: list[_Finalist], quant: Argument) -> Thesis:
         selected, context = self.judgment_context(finalists)
-        objections = sorted({item.analysis for item in self.messages if item.round == 2})
         summary, trace = await self.call(
             clients, "judge",
             "Weigh evidence quality and unresolved objections. Give neutral English and Hindi assessments "
@@ -406,23 +414,30 @@ class _CompactPanel:
             english="The admitted material leaves the market impact uncertain.",
             hindi="उपलब्ध साक्ष्य से बाज़ार का प्रभाव अनिश्चित है।", facts=selected[:1],
         )
+        return await self.record_judgment(decision, trace, finalists, quant)
+
+    async def record_judgment(
+        self, decision: CompactJudgment, trace: InferenceTrace, finalists: list[_Finalist],
+        quant: Argument, *, recovered=False,
+    ) -> Thesis:
         qualitative = f"Judge stance: {_STANCES[decision.view]}."
         judge = self.create("judge", 4, _STANCES[decision.view], qualitative, decision.facts)
-        await self.add(judge, "judge", trace)
+        await self.add(judge, "judge", trace, message="Fresh model judgment" if recovered else "Recorded argument")
         source_lines = [f'Verified source [{fact.evidence_id}]: “{fact.statement}”' for fact in judge.claims]
         source_lines.extend(
             f'Attributed source excerpt [{self.registry[key].evidence.id}]: “{self.registry[key].text}”'
             for key in decision.facts if not self.registry[key].structured
         )
-        english_prefix = "Unverified model interpretation: " if summary is not None else "Deterministic interpretation: "
-        hindi_prefix = "असत्यापित मॉडल व्याख्या: " if summary is not None else "नियम-आधारित व्याख्या: "
+        live = trace.source != "fallback"
+        english_prefix = "Unverified model interpretation: " if live else "Deterministic interpretation: "
+        hindi_prefix = "असत्यापित मॉडल व्याख्या: " if live and not recovered else "नियम-आधारित व्याख्या: "
         return Thesis(
             summary="\n".join([qualitative, *source_lines]), evidence_ids=judge.evidence_ids,
             argument_ids=[*(argument.id for _, argument, _ in finalists), quant.id, judge.id],
-            disagreements=objections,
+            disagreements=sorted({item.analysis for item in self.messages if item.round == 2}),
             explanation_en=self.statistic_en + "\n" + english_prefix + decision.english,
             explanation_hi=self.statistic_hi + "\n" + hindi_prefix + decision.hindi,
-            mode=_inference_mode(self.traces),
+            mode="mixed" if recovered else _inference_mode(self.traces),
         )
 
     async def run(self, budget, provider_factory, *, adaptive=True) -> Debate:
