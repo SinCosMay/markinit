@@ -18,6 +18,8 @@ from .contracts import (
     PolicyConditionedForecast,
     PolicyMarketObservation,
     Portfolio,
+    StressResult,
+    utcnow,
 )
 from .policy_model import (
     MAX_ADJUSTMENT,
@@ -171,14 +173,134 @@ def compare_policy(
     ), note
 
 
+# Explicit, uncalibrated sector assumptions from the supplied deadline patch.
+# These are scenario priors, not empirically measured causal effects.
+SECTOR_RATE_PRIOR_PER_25BPS = {
+    "Financials": -0.010,
+    "Real Estate": -0.015,
+    "Consumer Discretionary": -0.0075,
+    "Automobiles": -0.0075,
+    "Utilities": -0.0075,
+    "Telecommunications": -0.005,
+    "Industrials": -0.005,
+}
+PRIOR_CAP = 0.03
+PRIOR_RECENCY_DAYS = 30
+PRIOR_STALE_DAYS = 14
+PRIOR_TILT_PER_PP = 0.05
+PRIOR_TILT_CAP = 0.15
+
+
+def sector_prior_shift(sector: str, change_bps: float) -> float:
+    raw = SECTOR_RATE_PRIOR_PER_25BPS.get(sector, 0.0) * change_bps / 25
+    return max(-PRIOR_CAP, min(PRIOR_CAP, raw))
+
+
+def prior_tilt_bps(statistical: Forecast, decision: Evidence) -> float | None:
+    observed = repo_change(decision)
+    if observed is None:
+        return None
+    event_day, change = observed
+    lag = (statistical.as_of - event_day).days
+    today = utcnow().astimezone(_IST).date()
+    if (lag > PRIOR_RECENCY_DAYS or lag < -PRIOR_STALE_DAYS
+            or not 0 <= (today - event_day).days <= PRIOR_RECENCY_DAYS
+            or not 0 <= (today - statistical.as_of).days <= PRIOR_STALE_DAYS):
+        return None
+    return change / 2 if lag >= 0 else change
+
+
+def tilt_portfolio(paper: Portfolio, change_bps: float, event_id: str) -> tuple[Portfolio, list[str]]:
+    """Illustrative event-only allocation, respecting existing risk limits."""
+    positions, changes = [], []
+    cash = paper.cash_weight
+    sector_totals: dict[str, float] = {}
+    for position in paper.positions:
+        sector_totals[position.sector] = sector_totals.get(position.sector, 0.0) + position.weight
+    for position in paper.positions:
+        shift = sector_prior_shift(position.sector, change_bps)
+        factor = max(-PRIOR_TILT_CAP, min(PRIOR_TILT_CAP, shift * 100 * PRIOR_TILT_PER_PP))
+        if paper.drawdown_triggered:
+            factor = min(0.0, factor)
+        weight = position.weight * (1 + factor)
+        if weight > position.weight:
+            room = min(paper.max_position - position.weight,
+                       paper.max_sector - sector_totals[position.sector], cash)
+            weight = position.weight + max(0.0, min(weight - position.weight, room))
+        difference = weight - position.weight
+        if abs(difference) < 1e-9:
+            positions.append(position)
+            continue
+        sector_totals[position.sector] += difference
+        cash -= difference
+        changes.append(f"{position.symbol} {100 * position.weight:.1f}% to {100 * weight:.1f}%")
+        positions.append(position.model_copy(update={"weight": weight}))
+    if not changes:
+        return paper, []
+    identifier = sha256(f"{paper.id}|{event_id}|{change_bps}".encode()).hexdigest()[:24]
+    note = ("Illustrative paper-only sector tilt for a verified RBI decision: " + "; ".join(changes)
+            + ". Uncalibrated assumptions; recorded ledger holdings are not overwritten.")
+    # Recompute only the supported static stress cases from the changed weights.
+    stress = [StressResult(name="Broad market −10%", return_pct=-10 * (1 - cash)),
+              StressResult(name="Broad market −20%", return_pct=-20 * (1 - cash))]
+    if sector_totals:
+        largest = min(sector_totals, key=lambda sector: (-sector_totals[sector], sector))
+        stress.append(StressResult(name=f"{largest} sector −20%", return_pct=-20 * sector_totals[largest]))
+    return paper.model_copy(update={
+        "id": f"event-tilt:{identifier}", "positions": positions, "cash_weight": max(0.0, cash),
+        "notes": [*paper.notes, note], "stress": stress,
+    }), changes
+
+
+def sector_prior_policy(
+    company: Company, statistical: Forecast, decision: Evidence, reason: str,
+) -> tuple[EventConditionedForecast | None, str]:
+    observed = repo_change(decision)
+    modeled = prior_tilt_bps(statistical, decision)
+    if observed is None or modeled is None or statistical.probability is None or not 0 < statistical.probability < 1:
+        return None, reason
+    event_day, change = observed
+    shift = sector_prior_shift(company.sector, change)
+    if statistical.as_of >= event_day:
+        shift /= 2
+    base = statistical.probability
+    revised = max(base, min(0.99, base + shift)) if shift > 0 else min(base, max(0.01, base + shift))
+    if revised == base:
+        return None, reason
+    timing = ("Reduced by half because the snapshot reaches the decision date."
+              if statistical.as_of >= event_day else "Illustrative pre-close sensitivity.")
+    explanation = (f"Verified RBI move of {change:+g} bps. Assumed {company.sector} sensitivity gives "
+                   f"{100 * (revised - base):+.2f} percentage points, capped at 3 points. "
+                   f"{timing} This is an uncalibrated rule-based scenario, not an empirical "
+                   f"forecast or a causal estimate. No confidence interval or return stress is inferred "
+                   f"from this probability assumption. Historical analogue check: {reason}")
+    identifier = sha256(f"sector-prior-v1|{statistical.id}|{decision.id}".encode()).hexdigest()
+    return EventConditionedForecast(
+        id=f"policy-prior:{identifier[:32]}", baseline_id=statistical.id, evidence_ids=[decision.id],
+        sector=company.sector, rate_change_bps=change, historical_events=0, probability=revised,
+        adjustment=revised - base, residual_interval=(0.0, 0.0),
+        focus_relative_stress_pct=0.0, portfolio_relative_stress_pct=0.0,
+        method="sector_prior", explanation=explanation,
+    ), explanation
+
+
 def condition_on_policy(
     company: Company, statistical: Forecast, stock: MarketSeries | None, benchmark: MarketSeries | None,
     decision: Evidence, historical: list[Evidence], paper: Portfolio,
 ) -> tuple[EventConditionedForecast | None, str]:
+    observed = repo_change(decision)
+    if observed and any((other := repo_change(item)) and other[0] == observed[0] and other[1] != observed[1]
+                        for item in historical):
+        return None, "Independently retrieved RBI decisions disagree on the signed change."
     comparison, note = compare_policy(company, statistical, stock, benchmark, decision, historical)
     if comparison is None:
-        return None, note
+        # Do not override a failed empirical validation or unstable effect direction.
+        if any(term in note for term in ("disagree", "spans zero", "did not improve reliably",
+                                         "direction of the fitted", "after applying the bounds")):
+            return None, note
+        return sector_prior_policy(company, statistical, decision, note)
     weight = sum(position.weight for position in paper.positions if position.symbol == company.symbol)
     return EventConditionedForecast(
         **comparison.model_dump(), portfolio_relative_stress_pct=weight * comparison.focus_relative_stress_pct,
+        explanation=note,
     ), note

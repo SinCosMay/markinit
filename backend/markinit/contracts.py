@@ -267,6 +267,8 @@ class PolicyConditionedForecast(Contract):
 
 class EventConditionedForecast(PolicyConditionedForecast):
     portfolio_relative_stress_pct: float
+    method: Literal["historical_analogue", "sector_prior"] = "historical_analogue"
+    explanation: str | None = None
 
 
 class HypotheticalPolicyForecast(EventConditionedForecast):

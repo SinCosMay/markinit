@@ -408,3 +408,112 @@ def test_frontend_entrypoint_revalidates_across_deployments(tmp_path):
             assert "/assets/release.js" in response.text
         assert client.get("/assets/release.js").status_code == 200
         assert client.get("/api/unknown").status_code == 404
+
+
+def test_recent_verified_rbi_hike_uses_labeled_sector_prior_without_issuing_forecast(monkeypatch, tmp_path):
+    from markinit.contracts import utcnow
+
+    now = utcnow()
+    published = now - timedelta(hours=2)
+    event_day = published.astimezone(connectors._IST).date()
+    decision = "the MPC voted to increase the policy repo rate by 25 basis points to 5.75 per cent."
+
+    async def documents(company):
+        return [connectors._attest(
+            "rbi-policy", source_url=SOURCE, title="Synthetic RBI decision fixture", text=decision,
+            kind="regulator", publisher="Reserve Bank of India",
+            published_at=published, retrieved_at=now,
+        )], []
+
+    async def markets(symbol):
+        original = series(symbol)
+        last = event_day - timedelta(days=1)
+        start = last - timedelta(days=len(original.bars) - 1)
+        return original.model_copy(update={"retrieved_at": now, "bars": [
+            bar.model_copy(update={"date": start + timedelta(days=index)})
+            for index, bar in enumerate(original.bars)
+        ]})
+
+    async def no_history(*args):
+        return []
+
+    monkeypatch.setattr(connectors, "fetch_rbi_policy_history", no_history)
+    monkeypatch.setenv("MARKINIT_DISABLE_LIVE_INFERENCE", "1")
+    with prepare(monkeypatch, tmp_path, docs=documents, markets=markets) as client:
+        baseline_id = client.post("/api/research", json={"symbol": "HDFCBANK"}).raise_for_status().json()["run_id"]
+        baseline = await_run(client, "research", baseline_id)
+        store = client.app.state.desk.store
+        ledger = store.paper_history()
+        compared = shock(client, baseline_id, text="RBI hikes repo rate by 25 bps to 5.75%", source_url=SOURCE)
+        assert compared["status"] == "verified", compared["reasons"]
+        conditioned = compared["event_conditioned_forecast"]
+        assert conditioned is not None, compared["reasons"]
+        assert conditioned["method"] == "sector_prior"
+        assert conditioned["rate_change_bps"] == 25
+        assert -0.03 <= conditioned["adjustment"] < 0
+        assert "uncalibrated" in conditioned["explanation"]
+        assert compared["previous_forecast"] == compared["revised_forecast"] == baseline["forecast"]
+        before = {p["symbol"]: p["weight"] for p in compared["previous_portfolio"]["positions"]}
+        after = {p["symbol"]: p["weight"] for p in compared["revised_portfolio"]["positions"]}
+        if before.get("HDFCBANK"):
+            assert 0.85 * before["HDFCBANK"] <= after["HDFCBANK"] < before["HDFCBANK"]
+        assert abs(sum(after.values()) + compared["revised_portfolio"]["cash_weight"] - 1) < 1e-8
+        assert store.paper_history() == ledger
+        assert client.get(f"/api/research/{baseline_id}").json()["result"] == baseline
+        fake = shock(client, baseline_id, text="RBI hikes repo rate by 75 bps to 6.25%", source_url=SOURCE)
+        assert fake["status"] != "verified"
+        assert fake["event_conditioned_forecast"] is None
+        assert fake["previous_portfolio"] == fake["revised_portfolio"]
+
+
+def test_trusted_publisher_headline_is_corroborated_as_secondary_report(monkeypatch, tmp_path):
+    from markinit.compact_debate import fact_registry
+    from markinit.contracts import Evidence, utcnow
+    from markinit.universe import COMPANIES
+
+    url = "https://economictimes.indiatimes.com/tech/story/articleshow/7.cms"
+    headline = "Infosys wins $1.5 billion deal from Liberty Global"
+    now = utcnow()
+
+    async def article(source_url, symbols):
+        return [connectors._attest(
+            "publisher", source_url=source_url, title=headline, text=headline, kind="news",
+            publisher="The Economic Times", published_at=now, retrieved_at=now, symbols=["INFY"],
+        )]
+
+    monkeypatch.setenv("MARKINIT_DISABLE_LIVE_INFERENCE", "1")
+    with prepare(monkeypatch, tmp_path) as client:
+        monkeypatch.setattr(connectors, "fetch_publisher_article", article)
+        baseline_id = client.post("/api/research", json={"symbol": "INFY"}).raise_for_status().json()["run_id"]
+        await_run(client, "research", baseline_id)
+        accepted = shock(client, baseline_id, title="Deal", text=headline + " - Economic Times", source_url=url)
+        assert accepted["status"] == "verified", accepted["reasons"]
+        assert "trusted_publisher" in accepted["evidence"][0]["flags"]
+        cards = fact_registry(COMPANIES["INFY"], [
+            Evidence.model_validate(item) for item in accepted["source_evidence"]
+        ], structured_only=True)
+        assert any(card.text == headline and not card.structured for card in cards.values())
+        altered = shock(client, baseline_id, title="Deal", text="Infosys committed fraud of Rs 4,000 crore",
+                        source_url=url)
+        assert altered["status"] != "verified"
+        assert altered["revised_forecast"] == altered["previous_forecast"]
+
+
+def test_illustrative_policy_tilt_preserves_drawdown_and_concentration_limits():
+    from markinit.contracts import Portfolio, Position
+    from markinit.event_forecast import tilt_portfolio
+
+    original = Portfolio(id="fixture", positions=[
+        Position(symbol="HDFCBANK", sector="Financials", weight=0.2),
+        Position(symbol="ICICIBANK", sector="Financials", weight=0.15),
+    ], cash_weight=0.65, max_position=0.2, max_sector=0.35,
+        drawdown=0.05, drawdown_limit=0.15, drawdown_triggered=False)
+    down, changes = tilt_portfolio(original, 150, "fixture")
+    assert changes
+    assert all(a.weight >= 0.85 * b.weight - 1e-12 for a,b in zip(down.positions, original.positions, strict=True))
+    assert down.cash_weight > original.cash_weight
+    up, _ = tilt_portfolio(original, -150, "fixture")
+    assert sum(p.weight for p in up.positions) <= 0.35 + 1e-12
+    limited = original.model_copy(update={"drawdown_triggered": True})
+    after, _ = tilt_portfolio(limited, -150, "fixture")
+    assert after == limited

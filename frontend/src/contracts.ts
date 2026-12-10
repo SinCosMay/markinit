@@ -248,6 +248,8 @@ export interface ShockResult {
     residual_interval: [number, number]
     focus_relative_stress_pct: number
     portfolio_relative_stress_pct: number
+    method?: "historical_analogue" | "sector_prior"
+    explanation?: string | null
   } | null
   hypothetical_policy_forecast?: (NonNullable<ShockResult["event_conditioned_forecast"]> & {
     modeled_rate_change_bps?: number | null

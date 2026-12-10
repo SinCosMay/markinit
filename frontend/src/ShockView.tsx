@@ -234,6 +234,7 @@ export default function ShockView({ baseline, result, events, pending, submit, g
       {pending && events.some((event) => event.argument) && <DebateView events={events} pending openEvidence={openEvidence} />}
       {result && <>
         <Panel id="shock-assessment" title={result.title} detail="Market event assessment" action={<Badge value={result.status} />}>
+          {result.evidence.some(item => item.flags.includes('trusted_publisher')) && <p className="muted">Corroborated by a trusted publisher: the report matches the retrieved headline. This does not establish primary-source truth.</p>}
           <div className="record-id">Shock run <code>{result.id}</code></div>
           <div className="record-id">Baseline run <code>{result.baseline_run_id}</code></div>
           <div className="impact-strip">
@@ -250,7 +251,7 @@ export default function ShockView({ baseline, result, events, pending, submit, g
           </p>}
           <div className="comparison-grid">
             <ComparisonSide label="Before · baseline" forecast={result.previous_forecast} thesis={result.previous_thesis} portfolio={result.previous_portfolio} recorded openEvidence={openBaselineEvidence} />
-            <ComparisonSide label={result.status === 'hypothetical' ? 'After · scenario' : 'After · assessed'} forecast={result.revised_forecast} thesis={result.revised_thesis} portfolio={result.revised_portfolio} recorded={result.deliberation_rerun !== true} openEvidence={openEvidence} />
+            <ComparisonSide label={result.status === 'hypothetical' || result.revised_portfolio.id.startsWith('event-tilt:') ? 'After · illustrative scenario' : 'After · assessed'} forecast={result.revised_forecast} thesis={result.revised_thesis} portfolio={result.revised_portfolio} recorded={result.deliberation_rerun !== true} openEvidence={openEvidence} />
           </div>
         </Panel>
         {result.policy_market_observation && <Panel title="Observed market move around the policy decision"
@@ -263,16 +264,21 @@ export default function ShockView({ baseline, result, events, pending, submit, g
           <p className="muted">This comparison measures observed closes. It does not estimate how much of the move the decision caused.</p>
           <RefList ids={[result.policy_market_observation.evidence_id]} open={openEvidence} />
         </Panel>}
-        {result.event_conditioned_forecast && <Panel title="Event-conditioned outlook"
-          detail="Historical RBI analogues inform this probabilistic comparison. Recorded holdings stay fixed.">
+        {result.event_conditioned_forecast && <Panel title={result.event_conditioned_forecast.method === 'sector_prior' ? 'Verified RBI event · illustrative sector sensitivity' : 'Event-conditioned outlook'}
+          detail={result.event_conditioned_forecast.method === 'sector_prior'
+            ? 'A verified RBI decision is evaluated with a capped, uncalibrated sector assumption. This is not an issued forecast or recorded allocation.'
+            : 'Historical RBI analogues inform this probabilistic comparison. Recorded holdings stay fixed.'}>
           <div className="metric-grid">
-            <Metric label="Chance of beating the benchmark" value={percent(result.event_conditioned_forecast.probability)}
+            <Metric label={result.event_conditioned_forecast.method === 'sector_prior' ? 'Illustrative scenario probability' : 'Chance of beating the benchmark'} value={percent(result.event_conditioned_forecast.probability)}
               detail={`${points(100 * result.event_conditioned_forecast.adjustment)} from the statistical baseline`} />
-            <Metric label="Comparable prior decisions" value={String(result.event_conditioned_forecast.historical_events)}
+            <Metric label={result.event_conditioned_forecast.method === 'sector_prior' ? 'Method' : 'Comparable prior decisions'}
+              value={result.event_conditioned_forecast.method === 'sector_prior' ? 'Uncalibrated sector prior' : String(result.event_conditioned_forecast.historical_events)}
               detail={`RBI move: ${result.event_conditioned_forecast.rate_change_bps} basis points`} />
-            <Metric label="Portfolio relative downside" value={points(result.event_conditioned_forecast.portfolio_relative_stress_pct)}
-              detail="Contribution of the focus position under historical analogue stress" />
+            <Metric label="Portfolio relative downside" value={result.event_conditioned_forecast.method === 'sector_prior' ? 'Not estimated' : points(result.event_conditioned_forecast.portfolio_relative_stress_pct)}
+              detail={result.event_conditioned_forecast.method === 'sector_prior' ? 'A probability assumption is not an estimated market return' : 'Contribution of the focus position under historical analogue stress'} />
           </div>
+          {result.event_conditioned_forecast.explanation && <p className="muted">{result.event_conditioned_forecast.explanation}</p>}
+          <p className="disclaimer-note">Educational only, not investment advice. Paper trades only. You can lose money.</p>
           <RefList ids={result.event_conditioned_forecast.evidence_ids} open={openEvidence} />
         </Panel>}
         {result.hypothetical_policy_forecast && <Panel title="Hypothetical rate scenario · not a verified event"

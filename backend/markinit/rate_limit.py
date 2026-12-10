@@ -1,10 +1,22 @@
 """Bounded, proxy-aware request admission for one application worker."""
 
+import os
 from collections import deque
 from ipaddress import ip_address, ip_network
 from time import monotonic
 
 from fastapi import HTTPException, Request
+
+
+def run_limits() -> tuple[int, int]:
+    def bounded(name: str, default: int, maximum: int) -> int:
+        try:
+            value = int(os.getenv(name, str(default)))
+        except ValueError:
+            return default
+        return max(1, min(maximum, value))
+    return (bounded("MARKINIT_RUNS_PER_CLIENT_PER_MINUTE", 60, 1000),
+            bounded("MARKINIT_RUNS_PER_MINUTE", 300, 5000))
 
 
 class RunLimiter:
@@ -14,7 +26,7 @@ class RunLimiter:
     Cloudflare tunnel must be the sole ingress to its origin listener.
     """
 
-    def __init__(self, trusted_proxies: str = "", *, per_client: int = 12, global_limit: int = 120):
+    def __init__(self, trusted_proxies: str = "", *, per_client: int = 60, global_limit: int = 300):
         self.trusted_proxies = tuple(
             ip_network(value.strip(), strict=True)
             for value in trusted_proxies.split(",") if value.strip()

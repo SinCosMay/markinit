@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException, Request
 
 from .postgres import connection
+from .rate_limit import run_limits
 
 _revisions: ContextVar[set[asyncio.Task] | None] = ContextVar("cloud_revisions", default=None)
 
@@ -41,7 +42,8 @@ def run_slot(request: Request, scope: str, run_id: str, *, coalesce=False):
             "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE visitor=?) AS visitor FROM run_admissions",
             (visitor,),
         ).fetchone()
-        if counts["total"] >= 120 or counts["visitor"] >= 12:
+        per_client, global_limit = run_limits()
+        if counts["total"] >= global_limit or counts["visitor"] >= per_client:
             raise HTTPException(429, "Run quota reached.", headers={"Retry-After": "60"})
         active = conn.execute("""
             SELECT r.id FROM run_lease l JOIN runs r ON r.id=l.run_id

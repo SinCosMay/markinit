@@ -580,6 +580,9 @@ export default function App() {
           {errorRun.error && <Notice text={errorRun.error} retry={errorRun.state === 'failed' ? undefined : errorRun.reload} />}
           {pagePending && <Loading text={page === 'shocks' || scopedShock ? 'Shock evaluation in progress' : 'Research run in progress'} />}
           {view}
+          <footer className="app-disclaimer" role="contentinfo">
+            Educational only, not investment advice. Paper trades only. You can lose money.
+          </footer>
         </main>
       </div>
     </div>

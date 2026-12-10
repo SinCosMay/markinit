@@ -2,7 +2,11 @@
 
 Markinit helps you research an Indian stock and see which sources support the analysis. Three analysts build and challenge separate arguments, then a judge weighs the evidence. Market Shock lets you submit a headline or document and see what the desk could verify and what changed. Forecasts and simulated holdings use rules implemented in code.
 
+> **Educational only, not investment advice. Paper trades only. You can lose money.**
+
 This is educational research and simulated allocation. Model output and historical probabilities carry uncertainty. There are no brokerage connections, real orders or personalized investment recommendations.
+
+**Public demo model:** Gemini `gemini-3.5-flash-lite` is the primary model, with approved Groq GPT-OSS 120B and 20B and alternate Gemini models as bounded free-tier fallbacks. The audit identifies the model actually used.
 
 The public demo uses Vercel, Neon PostgreSQL, RBI sources, and approved [Yahoo Finance](https://finance.yahoo.com/) daily adjusted snapshots for PromptWaves judging. Live deliberation requires an operator-confirmed Free project. The public router supports Groq GPT-OSS 120B and 20B and the Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models available to the approved project. The audit identifies the actual provider and model at each stage. The interface labels completed runs as live, mixed, recorded, or deterministic. TejHQ was evaluated separately as a private source and does not power public forecasts. [Open Markinit](https://markinit.vercel.app) · [Market-data sources](docs/MARKET_DATA_ACCESS.md)
 

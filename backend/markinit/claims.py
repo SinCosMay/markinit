@@ -114,6 +114,32 @@ _RBI_HOLD = re.compile(
     rf"(?:policy repo rate|repo rate)(?: under the liquidity adjustment facility \(laf\))? unchanged at "
     rf"{_NUMBER}\s*(?:%|percent|per cent)",
 )
+# Bounded news headline grammar. Preserve both the signed change and new level.
+_RBI_HEADLINE = re.compile(
+    r"(?:the )?(?:rbi|reserve bank of india)(?:['’]s)?(?: (?:mpc|monetary policy committee))? "
+    r"(?P<action>hikes|hiked|raises|raised|increases|increased|cuts|cut|reduces|reduced|lowers|lowered) "
+    r"(?:the )?(?:key )?(?:policy )?(?:repo rate|repo|policy rate|benchmark (?:repo |lending )?rate|key rate|interest rates?) "
+    r"(?:by )?(?P<delta>\d{1,3}(?:\.\d+)?)\s*(?P<unit>bps|basis points?|bp|percentage points?|pp)"
+    r"(?:(?:,| and)? (?:to|takes it to|raises it to|cuts it to|lowers it to) "
+    r"(?P<level>\d{1,2}(?:\.\d+)?)\s*(?:per cent|percent|%))?",
+    re.IGNORECASE,
+)
+_ATTRIBUTION = re.compile(
+    r"^\s*\((?:reuters|pti|ani|ians|bloomberg)\)\s*[-–—:]?\s*"
+    r"|\s*(?:[-–—|:]\s*|\()(?:reuters|pti|ani|ians|bloomberg|the economic times|economic times|et markets|"
+    r"livemint|mint|business standard|moneycontrol|cnbc-tv18|cnbc tv18|the hindu businessline|"
+    r"hindu businessline|financial express|ndtv profit|the hindu|times of india)\)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_attribution(value: str) -> str:
+    previous = None
+    while previous != value:
+        previous, value = value, _ATTRIBUTION.sub("", value).strip()
+    return value
+
+
 RBI_DECISION_SENTENCE = re.compile(r"\b" + _RBI_MOVE + r"\.", re.IGNORECASE)
 _DATES = re.compile(rf"\b{_DAY}\b", re.IGNORECASE)
 _SPLIT = re.compile(r"(?<!\bRs\.)(?<!\bLtd\.)(?<=[.!?])\s+(?=[A-Za-z\d₹])|(?<=[;:])\s*\n|(?<=;)\s+",
@@ -365,6 +391,19 @@ def extract_claims(value: str, *, notice: bool = False) -> tuple[Claim, ...]:
         start = following
         normalized = normalize_quote(quote)
         if notice and (not normalized or _notice_phrase(normalized)):
+            continue
+        if headline := _RBI_HEADLINE.fullmatch(strip_attribution(normalized)):
+            rising = headline["action"].casefold().startswith(("hike", "raise", "increase"))
+            delta = Decimal(headline["delta"])
+            if headline["unit"].casefold().startswith("b"):
+                delta /= 100
+            if not 0 < delta <= 10:
+                return ()
+            claims.append(Claim(("policy-rate-change-pp", "rbi", "repo rate", ""), delta if rising else -delta,
+                                quote, offset, offset + len(quote)))
+            if headline["level"]:
+                claims.append(Claim(("policy-rate", "rbi", "repo rate", "raised" if rising else "cut", ""),
+                                    Decimal(headline["level"]), quote, offset, offset + len(quote)))
             continue
         if decision := re.fullmatch(_RBI_MOVE, normalized, re.IGNORECASE):
             rising = decision["action"].casefold() in {"increase", "raise"}

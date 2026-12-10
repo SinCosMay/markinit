@@ -533,3 +533,16 @@ meter::-moz-meter-bar { background: var(--green); }
   .lead-actions .button { padding-inline: 10px; }
   .quick-switcher select { max-width: 170px; }
 }
+
+.app-disclaimer {
+  margin-top: 2rem;
+  padding: 0.85rem 1rem;
+  border-top: 1px solid rgba(127, 127, 127, 0.35);
+  font-size: 0.82rem;
+  opacity: 0.85;
+  text-align: center;
+}
+.disclaimer-note {
+  font-size: 0.82rem;
+  font-weight: 600;
+}

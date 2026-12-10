@@ -86,6 +86,9 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
         </div>
       </div>
       <p lang={language}>{text || (language === 'hi' ? 'व्याख्या उपलब्ध नहीं है।' : 'Explanation unavailable.')}</p>
+      <p className="disclaimer-note" lang={language}>{language === 'hi'
+        ? 'केवल शैक्षिक उद्देश्य के लिए, निवेश सलाह नहीं। केवल पेपर ट्रेड। आपको पैसे का नुकसान हो सकता है।'
+        : 'Educational only, not investment advice. Paper trades only. You can lose money.'}</p>
       {serverVoice && text && !recording && <button className="text-button read-aloud" type="button" disabled={preparing} onClick={() => void readAloud()}>
         <Volume2 size={15} aria-hidden="true" />
         {preparing ? 'Preparing audio' : 'Read aloud'}

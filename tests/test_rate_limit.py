@@ -47,3 +47,12 @@ def test_per_visitor_and_global_limits_expire(monkeypatch):
 def test_invalid_proxy_configuration_is_rejected(value):
     with pytest.raises(ValueError):
         RunLimiter(value)
+
+
+def test_configurable_judging_room_run_limits(monkeypatch):
+    monkeypatch.delenv("MARKINIT_RUNS_PER_CLIENT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("MARKINIT_RUNS_PER_MINUTE", raising=False)
+    assert rate_limit.run_limits() == (60, 300)
+    monkeypatch.setenv("MARKINIT_RUNS_PER_CLIENT_PER_MINUTE", "25")
+    monkeypatch.setenv("MARKINIT_RUNS_PER_MINUTE", "bad")
+    assert rate_limit.run_limits() == (25, 300)

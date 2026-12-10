@@ -118,7 +118,8 @@ def test_public_recording_prefers_price_backed_frontier_run(postgres_store):
     assert store.latest(frontier=True, prefer_priced=True, allow_priced=False)["id"] == unpriced
 
 
-def test_postgres_rate_limit_is_shared_across_admissions(postgres_store):
+def test_postgres_rate_limit_is_shared_across_admissions(postgres_store, monkeypatch):
+    monkeypatch.setenv("MARKINIT_RUNS_PER_CLIENT_PER_MINUTE", "12")
     request = Request({"type": "http", "headers": [(b"x-vercel-forwarded-for", b"192.0.2.53")]})
     for _ in range(12):
         with run_slot(request, "TCS", uuid4().hex) as duplicate:

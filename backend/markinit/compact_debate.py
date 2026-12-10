@@ -90,11 +90,16 @@ def fact_registry(
     priority_evidence_ids: frozenset[str] = frozenset(),
     structured_only: bool = False,
 ) -> dict[str, FactCard]:
+    def publisher_excerpt(item):
+        return item.kind == "news" and {"connector:publisher", "trusted_publisher"} <= set(item.flags)
+
     if structured_only:
         evidence = [
-            item for item in evidence if item.kind in {"exchange", "filing", "regulator"}
-            and any(flag.startswith("connector:") for flag in item.flags)
-            and extract_claims(item.passage, notice=True)
+            item for item in evidence if publisher_excerpt(item) or (
+                item.kind in {"exchange", "filing", "regulator"}
+                and any(flag.startswith("connector:") for flag in item.flags)
+                and extract_claims(item.passage, notice=True)
+            )
         ]
     admitted = _admit(
         company, evidence, prefer_company=True, priority_evidence_ids=priority_evidence_ids,
@@ -108,6 +113,9 @@ def fact_registry(
         parsed = extract_claims(item.passage, notice=item.kind in {"exchange", "filing", "regulator"})
         candidates = [(atom.quote, True) for atom in parsed if 12 <= len(atom.quote) <= 220
                       and citation_entailment(item.passage, atom.quote) == "entailed"]
+        if publisher_excerpt(item):
+            headline = item.passage.split("\n", 1)[0]
+            candidates = [(headline, False)] if 12 <= len(headline) <= 220 else []
         if structured_only and not candidates:
             continue
         # A complete short issuer disclosure carries more context than a

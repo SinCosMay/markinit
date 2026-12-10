@@ -23,6 +23,7 @@ _RATE = re.compile(
     r"\s+(?:the\s+)?(?:policy\s+)?(?:repo\s+rate|interest\s+rates?|rates?)"
     r"\s+(?:by\s+)?(?P<amount>\d{1,4}(?:\.\d{1,4})?)\s*"
     r"(?P<unit>basis points?|bps?|percentage points?|pp)"
+    r"(?:\s+to\s+\d{1,2}(?:\.\d+)?\s*(?:%|percent|per cent))?"
     r"(?:\s+(?:today|tomorrow|now))?[.!?]?",
     re.IGNORECASE,
 )

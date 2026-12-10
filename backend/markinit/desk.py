@@ -38,7 +38,13 @@ from .contracts import (
     utcnow,
 )
 from .debate import deliberate
-from .event_forecast import condition_on_policy, observe_policy_window, repo_change
+from .event_forecast import (
+    condition_on_policy,
+    observe_policy_window,
+    prior_tilt_bps,
+    repo_change,
+    tilt_portfolio,
+)
 from .evidence import assess, recover_publication
 from .free_inference import approved_project, free_only
 from .graph import include_baseline, invalidate_graph, market_node_id, research_graph
@@ -611,6 +617,14 @@ class Desk:
             docs = [doc for items, notes in sources for doc in items]
             if submission.source_url:
                 docs.extend(await connectors.fetch_matching_filing(docs, str(submission.source_url)))
+                if connectors.trusted_publisher(str(submission.source_url)):
+                    try:
+                        async with asyncio.timeout(10):
+                            docs.extend(await connectors.fetch_publisher_article(
+                                str(submission.source_url), submission.symbols,
+                            ))
+                    except (TimeoutError, connectors.ConnectorUnavailable):
+                        warnings.append("The linked publisher headline could not be independently retrieved.")
             async with self.lineage_transaction():
                 warnings.extend(dict.fromkeys(note for _, notes in sources for note in notes))
                 refresh = assess(docs, self.store.canonical())
@@ -661,7 +675,11 @@ class Desk:
                     ]
                 })
         elif status == "verified":
-            reasons.append("Independently retrieved passages corroborated the submitted event.")
+            if any("trusted_publisher" in item.flags for item in evidence):
+                reasons.append("The named newsroom independently published the matching headline. "
+                               "This corroborates the report, not a primary finding or the event's ultimate truth.")
+            else:
+                reasons.append("Independently retrieved passages corroborated the submitted event.")
         else:
             reasons.append("The submission did not satisfy the evidence policy. It is held outside the factual thesis.")
         if invalidated:
@@ -801,6 +819,11 @@ class Desk:
                     baseline.company, statistical, observed_stock, observed_benchmark, rbi_proof[0], all_current, paper,
                 )
                 reasons.append(method_note)
+                tilt_bps = prior_tilt_bps(statistical, rbi_proof[0])
+                if market_revision is None and conditioned and conditioned.method == "sector_prior" and tilt_bps is not None:
+                    paper, tilts = tilt_portfolio(paper, tilt_bps, rbi_proof[0].id)
+                    if tilts:
+                        reasons.append(paper.notes[-1])
                 observation = observe_policy_window(observed_stock, observed_benchmark, rbi_proof[0])
                 if observation and observed_stock and observed_benchmark:
                     observation_inputs = {series.symbol: series for series in (observed_stock, observed_benchmark)}
@@ -853,7 +876,7 @@ class Desk:
             markets = {**markets, **scenario_markets}
         graph = research_graph(
             run_id, list(unique.values()), debate, forecasts, markets, paper, baseline.company.symbol,
-            link_allocation=market_revision is None or allocation_recomputed,
+            link_allocation=not paper.id.startswith("event-tilt:") and (market_revision is None or allocation_recomputed),
         )
         if baseline_graph := self.store.graph(baseline.run_id):
             graph = include_baseline(graph, baseline_graph, baseline.portfolio.id, paper.id)
@@ -870,6 +893,11 @@ class Desk:
             graph.edges.append(GraphEdge(
                 source=conditioned.baseline_id, target=conditioned.id, relation="statistical baseline",
             ))
+        if paper.id.startswith("event-tilt:"):
+            graph.edges.extend(
+                GraphEdge(source=item.id, target=paper.id, relation="policy evidence")
+                for item in supporting_evidence if repo_change(item)
+            )
         if hypothetical_result:
             graph.nodes.append(GraphNode(id=hypothetical_result.id, kind="forecast",
                                          label="Hypothetical rate sensitivity (not issued)"))

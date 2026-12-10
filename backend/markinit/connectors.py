@@ -643,3 +643,113 @@ async def fetch_market(symbol: str) -> MarketSeries:
     return MarketSeries(
         symbol=symbol, source_url=source, retrieved_at=retrieved, bars=bars, price_type="close",
     )
+
+
+# Allowlisted newsroom metadata is secondary reporting, never an official filing.
+TRUSTED_PUBLISHERS = {
+    "economictimes.indiatimes.com": "The Economic Times",
+    "m.economictimes.com": "The Economic Times",
+    "www.livemint.com": "Mint",
+    "livemint.com": "Mint",
+    "www.business-standard.com": "Business Standard",
+    "www.moneycontrol.com": "Moneycontrol",
+    "moneycontrol.com": "Moneycontrol",
+    "www.reuters.com": "Reuters",
+    "www.thehindubusinessline.com": "The Hindu BusinessLine",
+    "www.financialexpress.com": "Financial Express",
+    "www.ndtvprofit.com": "NDTV Profit",
+    "www.cnbctv18.com": "CNBC-TV18",
+    "www.bloomberg.com": "Bloomberg",
+}
+
+
+def trusted_publisher(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.username or parts.password or parts.port is not None:
+            return None
+        return TRUSTED_PUBLISHERS.get((parts.hostname or "").casefold())
+    except ValueError:
+        return None
+
+
+class _ArticleMetadata(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.title_parts: list[str] = []
+        self.in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            fields = dict(attrs)
+            key = fields.get("property") or fields.get("name") or fields.get("itemprop")
+            value = fields.get("content")
+            if key and value and len(value) <= 2000:
+                self.meta.setdefault(key.casefold(), value.strip())
+        elif tag == "title":
+            self.in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+
+    def handle_data(self, text):
+        if self.in_title and sum(map(len, self.title_parts)) < 500:
+            self.title_parts.append(text[:500])
+
+
+def _article_fields(body: bytes) -> tuple[str, str, datetime | None]:
+    parser = _ArticleMetadata()
+    parser.feed(body[:_MAX_BYTES].decode("utf-8", errors="replace"))
+    meta = parser.meta
+    title = _plain(meta.get("og:title") or meta.get("twitter:title") or " ".join(parser.title_parts))
+    description = _plain(meta.get("og:description") or meta.get("description") or "")
+    for key in ("article:published_time", "datepublished", "publish-date"):
+        if raw := meta.get(key):
+            try:
+                published = datetime.fromisoformat(raw.strip())
+                if published.tzinfo is not None:
+                    return title, description, published
+            except ValueError:
+                continue
+    return title, description, None
+
+
+def _headline_symbols(title: str) -> list[str]:
+    from .universe import COMPANIES
+
+    aliases = {"RELIANCE": ("Reliance Jio", "Reliance"), "BHARTIARTL": ("Airtel",)}
+    return sorted(company.symbol for company in COMPANIES.values()
+                  if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", title, re.IGNORECASE)
+                         for name in (company.name, company.symbol, *aliases.get(company.symbol, ()))))
+
+
+async def fetch_publisher_article(url: str | None, symbols: list[str] | None = None) -> list[Document]:
+    publisher = trusted_publisher(url)
+    if (publisher is None or os.environ.get("MARKINIT_EVIDENCE_MODE") == "off"
+            or os.environ.get("MARKINIT_PUBLISHER_FETCH", "1") != "1"):
+        return []
+    link = _source_link(url, frozenset(TRUSTED_PUBLISHERS))
+    if link is None:
+        return []
+    async with _client() as client:
+        retrieval_url, body = await _get(client, link, headers={"Accept": "text/html"})
+    if trusted_publisher(retrieval_url) != publisher:
+        raise ConnectorUnavailable("publisher response left its allowlisted host")
+    title, description, published = _article_fields(body)
+    retrieved = utcnow()
+    # Publication and issuer must originate in the page; never invent them from the submission.
+    actual_symbols = _headline_symbols(title)
+    if not title or len(title) > 500 or not published or published > retrieved:
+        return []
+    if not actual_symbols or (symbols and set(actual_symbols) != set(symbols)):
+        return []
+    text = title + ("\n" + description if description else "")
+    return [_attest(
+        "publisher", source_url=link, retrieval_url=retrieval_url, title=title[:160],
+        text=text[:3900], published_at=published, retrieved_at=retrieved,
+        publisher=publisher, kind="news", symbols=actual_symbols,
+    )]

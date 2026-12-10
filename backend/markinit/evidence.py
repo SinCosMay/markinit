@@ -19,8 +19,9 @@ from .claims import (
     compare_claims,
     extract_claims,
     normalize_quote,
+    strip_attribution,
 )
-from .connectors import connector_name
+from .connectors import connector_name, trusted_publisher
 from .contracts import Document, Evidence, EvidenceBatch, Status, utcnow
 
 __all__ = ["assess", "citation_entailment", "recover_publication"]
@@ -36,7 +37,7 @@ _HARD_FLAGS = frozenset({
 })
 _DYNAMIC_FLAGS = frozenset({
     "duplicate", "syndicated", "conflicting_claim", "corroborated",
-    "insufficient_corroboration", "source_publication_mismatch",
+    "insufficient_corroboration", "source_publication_mismatch", "trusted_publisher",
 })
 _INJECTION = re.compile(
     r"\b(?:ignore|disregard|forget|override|bypass)\b.{0,55}"
@@ -104,6 +105,35 @@ _PRESS_RELEASE = re.compile(
     r"\b(?:press release|company statement|regulatory filing|exchange filing|company filing)\b",
     re.IGNORECASE,
 )
+def headline_matches(claim: str, article: str) -> bool:
+    """Compare the ordered, normalized headline, not a fuzzy bag of words.
+
+    Only typography, casing and explicitly listed newsroom attribution may vary.
+    Preserve numbers, units, negation, modalities and the order of all material words.
+    """
+    def canonical(text: str) -> str:
+        text = unicodedata.normalize("NFKC", strip_attribution(normalize_quote(text))).casefold()
+        text = text.replace("₹", " rs ")
+        text = re.sub(r"\brs\.", "rs ", text)
+        return " ".join(text.strip().rstrip(".!?").split())
+    left, right = canonical(claim), canonical(article.split("\n", 1)[0])
+    return len(left.split()) >= 4 and left == right
+
+
+def _publisher_origin(item: Evidence) -> bool:
+    return (
+        _connector(item) == "publisher" and item.kind == "news"
+        and item.source_url is not None
+        and trusted_publisher(str(item.source_url)) == item.publisher
+        and item.published_at is not None
+        and bool(item.symbols)
+    )
+
+
+def _publisher_report(item: Evidence) -> bool:
+    return _publisher_origin(item) and not _ALLEGATION.search(item.passage.casefold())
+
+
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -178,8 +208,8 @@ def _create(document: Document) -> Evidence:
     url = _canonical_url(document)
     published = document.published_at
     symbols = sorted({symbol.strip().upper() for symbol in document.symbols if symbol.strip()})
-    identity = [connector or "submission", url, ",".join(symbols)]
-    if not connector or not _unique_item(url):
+    identity = [connector or "submission", url, ",".join(symbols) if connector != "publisher" else ""]
+    if not connector or (connector != "publisher" and not _unique_item(url)):
         identity.extend([document.origin, str(document.hypothetical), str(published), content_hash, document.title])
     document_id = "doc-" + _hash("\x1f".join(identity))
     evidence_id = "ev-" + _hash("\x1f".join((document_id, str(published), content_hash, document.title)))
@@ -272,6 +302,19 @@ def recover_publication(submission: Document, evidence: list[Evidence]) -> Docum
             continue
         if citation_entailment(item.passage, submission.text) == "entailed":
             dates.add(item.published_at)
+    if not dates and requested and trusted_publisher(requested):
+        # For RBI headlines a link to secondary reporting is not proof. Recover
+        # only a unique recent independently retrieved primary decision.
+        if any(atom.scope[:3] == ("policy-rate-change-pp", "rbi", "repo rate")
+               for atom in extract_claims(submission.text)):
+            recovered = recover_publication(submission.model_copy(update={"source_url": None}), evidence)
+            if recovered.published_at is not None:
+                return recovered.model_copy(update={"source_url": submission.source_url})
+        for item in evidence:
+            if (item.status == "verified" and _publisher_report(item)
+                    and str(item.source_url).split("#", 1)[0] == requested
+                    and set(item.symbols) == symbols and headline_matches(submission.text, item.passage)):
+                dates.add(item.published_at)
     if len(dates) != 1:
         return submission
     publication = next(iter(dates))
@@ -357,6 +400,11 @@ def _base(item: Evidence) -> Evidence:
     elif _primary(item) and _available(item):
         status = "verified"
         credibility = 0.96 if item.kind == "regulator" else 0.92
+    elif _publisher_report(item) and _available(item):
+        # Verifies the outlet's publication, not the ultimate truth of the report.
+        status = "verified"
+        credibility = 0.7
+        flags.append("trusted_publisher")
     return item.model_copy(update={
         "status": status, "flags": flags, "credibility": credibility,
         "corroborates": [], "contradicts": [],
@@ -372,7 +420,7 @@ def _withdraw_revisions(items: dict[str, Evidence]) -> None:
     versions: dict[str, list[Evidence]] = defaultdict(list)
     for item in items.values():
         temporal_errors = {"future_publication", "future_retrieval", "publication_after_retrieval"}
-        if (_primary(item) and _available(item) and not temporal_errors.intersection(item.flags)
+        if ((_primary(item) or _publisher_origin(item)) and _available(item) and not temporal_errors.intersection(item.flags)
                 and item.status != "hypothetical"):
             versions[item.document_id].append(item)
     for revisions in versions.values():
@@ -480,6 +528,26 @@ def _corroborate(items: dict[str, Evidence], passages: dict[str, _Passage]) -> N
                 primary.append(source.id)
             elif source.kind == "news":
                 independent.setdefault(group, source.id)
+
+        # Exact, independently fetched headline at the asserted newsroom URL.
+        # Primary contradiction/confirmation always takes precedence; allegations
+        # and regulator policy changes cannot be established by a single outlet.
+        if (item.kind == "submission" and item.source_url and not primary and not disputed
+                and not _ALLEGATION.search(passages[item.id].text)
+                and not any(atom.scope[:2] == ("policy-rate-change-pp", "rbi")
+                            for atom in passages[item.id].atoms)):
+            article = next((source for source in sources if source.status == "verified"
+                            and _publisher_report(source) and _canonical_url(source) == _canonical_url(item)
+                            and source.symbols == item.symbols
+                            and source.published_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
+                            == item.published_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
+                            and headline_matches(item.passage, source.passage)), None)
+            if article is not None:
+                _mark(items, item.id, flag="corroborated", status="verified", credibility=0.7,
+                      corroborates=[article.id], title="Corroborated by trusted publisher",
+                      retrieval_url=article.retrieval_url or article.source_url)
+                _mark(items, item.id, flag="trusted_publisher")
+                continue
 
         # Two matching publisher reports cite each other so either withdrawal
         # can invalidate the claim. A primary match can stand on its own.
