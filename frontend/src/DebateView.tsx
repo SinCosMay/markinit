@@ -151,8 +151,12 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
   )
 }
 
-function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
-  const labels = { live: 'Provider response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
+function InferenceDetail({ trace, compact = false, archived = false }: {
+  trace: InferenceTrace
+  compact?: boolean
+  archived?: boolean
+}) {
+  const labels = { live: archived ? 'Archived provider response' : 'Provider response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
   const identity = [trace.provider, trace.model].filter(Boolean).join(' · ')
   const usage = !compact && trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
@@ -171,7 +175,7 @@ export function EventList({ events, compact = false }: { events: RunEvent[]; com
           <div>
             <div className="event-head"><strong>{event.actor}</strong><span>{event.stage}</span><Badge value={event.state} /></div>
             <p>{event.message}</p>
-            {event.inference && <InferenceDetail trace={event.inference} compact={compact} />}
+            {event.inference && <InferenceDetail trace={event.inference} compact={compact} archived={Boolean(event.archived_from)} />}
             {!compact && event.argument && <code>Argument {event.argument.id}</code>}
           </div>
           <time dateTime={event.at}>{compact ? new Intl.DateTimeFormat('en-IN', {
@@ -211,11 +215,12 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
   voiceRun?: VoiceRun
 }) {
   const liveArguments = new Map<string, Argument>()
-  const execution = new Map<string, InferenceTrace>()
-  events.forEach(({ argument, inference }) => {
+  const execution = new Map<string, RunEvent>()
+  events.forEach(event => {
+    const { argument, inference } = event
     if (!argument) return
     liveArguments.set(argument.id, argument)
-    if (inference) execution.set(argument.id, inference)
+    if (inference) execution.set(argument.id, event)
   })
   const argumentsShown = debate?.arguments ?? [...liveArguments.values()]
   const [role, setRole] = useState<Role | 'all'>('all')
@@ -233,7 +238,9 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
         <Panel title="Final thesis" action={<InferenceBadge mode={thesis.mode} />}>
           <p className="muted">{{
             frontier: 'Model responses supplied all openings, challenges, revisions, and the judgment.',
-            mixed: 'This debate combined model responses with cached stages or deterministic logic. The activity log shows each stage.',
+            mixed: events.some(event => event.archived_from)
+              ? 'The six analyst responses come from the original run. A fresh model judged the same inputs.'
+              : 'This debate combined model responses with cached stages or deterministic logic. The activity log shows each stage.',
             deterministic: 'The debate used source screening and quantitative rules.',
             replayed: 'This debate reused validated responses from a prior run.',
           }[thesis.mode]}</p>
@@ -259,14 +266,14 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
         ) : <ol className="argument-list">
           {visible.map((item) => {
             const { label, icon: Icon } = roles[item.role]
-            const trace = execution.get(item.id)
+            const event = execution.get(item.id)
             return (
               <li key={item.id} id={argumentAnchor(item.id)} tabIndex={-1}>
                 <span className="role-icon" data-role={item.role}><Icon size={19} aria-hidden="true" /></span>
                 <div className="argument-body">
                   <div className="argument-title"><h3>{label}</h3><span>Round {item.round}</span><Badge value={item.stance} /></div>
                   <code>{item.id}</code>
-                  {trace && <InferenceDetail trace={trace} />}
+                  {event?.inference && <InferenceDetail trace={event.inference} archived={Boolean(event.archived_from)} />}
                   <p>{item.analysis}</p>
                   {!!item.claims?.length && <div className="ref-block"><h4>Evidence-backed statements</h4>
                     {item.claims.map((claim) => <details className="claim-detail" key={claim.id}>

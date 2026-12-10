@@ -233,6 +233,8 @@ class RunEvent(Contract):
     message: str
     argument: Argument | None = None
     inference: InferenceTrace | None = None
+    archived_from: str | None = None
+    archive_seq: int | None = None
 
 
 class ShockRequest(Contract):
