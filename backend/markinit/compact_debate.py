@@ -198,6 +198,7 @@ class _CompactPanel:
         registry: dict[str, FactCard],
         configs: dict[str, ProviderConfig | None],
         priority_evidence_ids: frozenset[str],
+        retry_unavailable: bool = False,
     ):
         self.company = company
         self.forecast = forecast
@@ -212,6 +213,7 @@ class _CompactPanel:
         self.traces: list[InferenceTrace] = []
         self._active: dict[ProviderConfig, ProviderConfig] = {}
         self._retry_used = False
+        self._retry_unavailable = retry_unavailable
         self.statistic_en, self.statistic_hi = _forecast_statement(forecast)
 
     def cards(self, ids: Sequence[str]) -> dict:
@@ -273,15 +275,22 @@ class _CompactPanel:
                 "Provider model admission limit", "Provider is cooling down",
             ))
             alternate = active.fallback
-            if response is not None or not transient or not alternate or (trace.attempted and self._retry_used):
+            retry_same = (self._retry_unavailable and not alternate and trace.attempted
+                          and trace.failure == "Provider returned HTTP 503")
+            if (response is not None or not transient or not (alternate or retry_same)
+                    or (trace.attempted and self._retry_used)):
                 break
             self._retry_used |= trace.attempted
-            self._active[config] = alternate
-            active = alternate
+            if alternate:
+                self._active[config] = alternate
+                active = alternate
             await self.emit(RunEvent(
-                actor=role, stage="provider", state="degraded", message="Continuing on the next configured model.",
-                inference=trace,
+                actor=role, stage="provider", state="degraded", inference=trace,
+                message="Continuing on the next configured model." if alternate else
+                "Retrying this stage once after provider unavailability.",
             ))
+            if retry_same:
+                await asyncio.sleep(1)
         self.traces.append(trace)
         return response, trace
 
@@ -482,10 +491,13 @@ async def deliberate_compact(
         await emit(RunEvent(actor="desk", stage="inference", state="degraded",
                             message="No bounded company-specific evidence is available; model calls skipped."))
         return await deliberate(company, evidence, forecast, emit, configurations={}, priority_evidence_ids=priority_evidence_ids)
-    panel = _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids)
+    retry_unavailable = bool(hold_panel and budget and any(
+        config and config.model_limits for config in configs.values()
+    ))
+    panel = _CompactPanel(company, forecast, emit, registry, configs, priority_evidence_ids, retry_unavailable)
     if hold_panel and budget:
         try:
-            requests = 8 if any(config and config.fallback for config in configs.values()) else 7
+            requests = 8 if retry_unavailable or any(config and config.fallback for config in configs.values()) else 7
             cap = max(_compact_output_cap(option) for config in configs.values() for option in _provider_chain(config))
             with budget.panel(requests=requests, output_cap=cap):
                 return await panel.run(budget, provider_factory, adaptive=False)

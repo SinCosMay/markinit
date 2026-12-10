@@ -3,40 +3,52 @@
 import argparse
 import json
 from time import monotonic, sleep
+from urllib.parse import urlsplit
 
 import httpx
 
 DEFAULT_URL = "https://markinit.vercel.app"
 
 
-def verify(client: httpx.Client, identifier: str, expected_session: str, required_provider: str | None):
+def verify(client: httpx.Client, identifier: str, expected_session: str, required_provider: str | None,
+           *, require_issuer: bool = False):
     archive = client.get(f"/api/research/{identifier}").raise_for_status().json()
     if archive["state"] != "complete":
         raise ValueError(f"Research is {archive['state']}")
     result = archive["result"]
     forecast, market, portfolio = result["forecast"], result["market"], result["portfolio"]
     debate = result["debate"]
-    stages = [
-        event["inference"] for event in client.get(f"/api/audit/{identifier}").raise_for_status().json()
+    debate_events = [
+        event for event in client.get(f"/api/audit/{identifier}").raise_for_status().json()
         if event.get("inference") and event["stage"] in {"analysis", "challenge", "judge"}
     ]
+    expected = {(stage, role) for stage in ("analysis", "challenge") for role in ("bull", "bear", "skeptic")}
+    expected.add(("judge", "judge"))
+    stages = [event["inference"] for event in debate_events]
+    actual = {(event["stage"], event["actor"]) for event in debate_events}
     claims = [claim for argument in debate["arguments"] for claim in argument["claims"]]
     evidence = {item["id"]: item for item in result["evidence"]}
     providers = sorted({item["provider"] for item in stages if item["source"] == "live"})
+    issuer_claims = sum(result["company"]["symbol"] in evidence.get(claim["evidence_id"], {}).get("symbols", [])
+                        for claim in claims)
     if (
-        debate["thesis"]["mode"] != "frontier" or not stages or any(item["source"] != "live" for item in stages)
-        or not market or forecast["probability"] is None or forecast["as_of"] != expected_session
+        debate["thesis"]["mode"] != "frontier" or actual != expected or len(stages) != len(expected)
+        or any(item["source"] != "live" or required_provider and item["provider"] != required_provider for item in stages)
+        or not market or urlsplit(market["source_url"]).hostname != "finance.yahoo.com"
+        or market["price_type"] != "adjusted_close" or len(market["bars"]) < 1000
+        or max(bar["date"] for bar in market["bars"]) != expected_session
+        or forecast["probability"] is None or forecast["as_of"] != expected_session
         or not portfolio["positions"] or not portfolio["stress"] or not claims
         or any(not (proof := evidence.get(claim["evidence_id"])) or proof["status"] != "verified"
                or claim["quote"] not in proof["passage"] for claim in claims)
-        or (required_provider and required_provider not in providers)
+        or require_issuer and not issuer_claims
     ):
         raise ValueError("Run does not meet the verified recording criteria")
     return {
         "run_id": identifier, "symbol": result["company"]["symbol"], "session": forecast["as_of"],
         "probability": forecast["probability"], "horizon_sessions": forecast["horizon_sessions"],
         "positions": len(portfolio["positions"]), "stress_cases": len(portfolio["stress"]),
-        "citation_references": len(claims), "providers": providers,
+        "citation_references": len(claims), "issuer_citation_references": issuer_claims, "providers": providers,
         "models": sorted({item.get("response_model") or item["model"] for item in stages}),
         "usage": debate["metrics"],
     }
@@ -47,6 +59,7 @@ def main():
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--symbol", action="append")
     parser.add_argument("--require-provider", choices=("gemini", "groq"))
+    parser.add_argument("--require-issuer", action="store_true", help="Require a verified issuer-specific citation.")
     parser.add_argument("--interval", type=int, default=61)
     parser.add_argument("--max-new", type=int, default=1, help="Maximum number of fresh recording attempts.")
     parser.add_argument("--start", action="store_true", help="Authorize new requests within the service's Free quotas.")
@@ -67,7 +80,7 @@ def main():
             recorded = client.get("/api/recorded", params={"symbol": symbol}).raise_for_status().json()
             if recorded and recorded.get("mode") == "frontier":
                 try:
-                    result = verify(client, recorded["run_id"], batch["session"], args.require_provider)
+                    result = verify(client, recorded["run_id"], batch["session"], args.require_provider, require_issuer=args.require_issuer)
                 except ValueError:
                     pass
                 else:
@@ -82,7 +95,7 @@ def main():
             request.raise_for_status()
             row = request.json()
             try:
-                result = verify(client, row["run_id"], batch["session"], args.require_provider)
+                result = verify(client, row["run_id"], batch["session"], args.require_provider, require_issuer=args.require_issuer)
             except ValueError as exc:
                 print(json.dumps({"symbol": symbol, "run_id": row["run_id"], "status": "incomplete", "reason": str(exc)}))
                 raise SystemExit("Stopped without retrying; inspect the saved run before continuing.") from None

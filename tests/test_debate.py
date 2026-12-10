@@ -746,3 +746,57 @@ def test_shock_priority_source_is_shown_in_openings_and_judgment():
     assert result.metrics.failures == 0
     assert event.id in result.thesis.evidence_ids
     assert all(unverified.id not in arg.evidence_ids for arg in result.arguments)
+
+
+@pytest.mark.parametrize(("first_status", "expected_requests", "mode"), [(503, 8, "frontier"), (429, 1, "deterministic")])
+def test_public_panel_recovers_once_from_unavailability_and_honors_quota(
+    monkeypatch, tmp_path, first_status, expected_requests, mode,
+):
+    from markinit.compact_debate import deliberate_compact
+    from markinit.inference_budget import InferenceBudget
+    from markinit.store import Store
+
+    monkeypatch.setattr(provider, "_COOLDOWNS", OrderedDict())
+    path = tmp_path / "panel.sqlite"
+    Store(path)
+    budget = InferenceBudget.from_env(path)
+    evidence = [synthetic_evidence(
+        "issuer", "Example Industries consolidated net profit for Q3 FY2027 was INR 90 crore.",
+        flags=["connector:nse-company"],
+    )]
+    requests = []
+    events = []
+
+    async def handler(request):
+        payload = json.loads(request.content)
+        schema = payload["response_format"]["json_schema"]["name"]
+        requests.append(schema)
+        if len(requests) == 1:
+            return httpx.Response(first_status, headers={"Retry-After": "60"})
+        if schema == "CompactOpening":
+            return reply({"view": "neutral", "text": "The effect is uncertain.", "facts": []})
+        if schema == "CompactChallenge":
+            return reply({"text": "What evidence would change this view?", "facts": [], "change": None})
+        return reply({"view": "neutral", "english": "The effect is uncertain.",
+                      "hindi": "प्रभाव अनिश्चित है।", "facts": []})
+
+    def factory(config, **kwargs):
+        return StructuredProvider(config, transport=httpx.MockTransport(handler), **kwargs)
+
+    async def emit(event):
+        events.append(event)
+
+    config = provider.ProviderConfig(
+        api_key="synthetic-key", model="synthetic-fixture", cache_size=0,
+        model_limits=(15, 250000, 500), project_limits=(15, 250000, 500),
+    )
+    result = asyncio.run(deliberate_compact(
+        COMPANY, evidence, FORECAST, emit, configurations={"default": config},
+        budget=budget, hold_panel=True, provider_factory=factory,
+    ))
+    assert result.thesis.mode == mode
+    assert len(requests) == expected_requests == result.metrics.requests
+    recovery = [event for event in events if event.stage == "provider"]
+    assert len(recovery) == int(first_status == 503)
+    if recovery:
+        assert recovery[0].inference.failure == "Provider returned HTTP 503"
