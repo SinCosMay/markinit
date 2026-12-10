@@ -152,13 +152,12 @@ export function Explanation({ thesis, voiceRun }: { thesis: Thesis; voiceRun?: V
 }
 
 function InferenceDetail({ trace, compact = false }: { trace: InferenceTrace; compact?: boolean }) {
-  const labels = { live: 'Provider response', cache: 'Cached model response', fallback: 'Deterministic fallback' }
-  const identity = [trace.provider, trace.model].filter(Boolean).join(' · ')
+  const labels = { live: 'Live inference', cache: 'Cached inference', fallback: 'Deterministic fallback' }
   const usage = !compact && trace.latency_ms !== null
     ? `${number(trace.latency_ms)} ms${trace.input_tokens !== null && trace.output_tokens !== null
       ? ` · ${number(trace.input_tokens)} in · ${number(trace.output_tokens)} out` : ''}`
     : null
-  return <p className="muted">{[labels[trace.source], identity, usage, trace.failure].filter(Boolean).join(' · ')}</p>
+  return <p className="muted">{[labels[trace.source], usage, trace.failure].filter(Boolean).join(' · ')}</p>
 }
 
 export function EventList({ events, compact = false }: { events: RunEvent[]; compact?: boolean }) {
@@ -193,13 +192,13 @@ function openArgument(id: string) {
 }
 
 export function ModelUsage({ metrics, detail }: { metrics?: ModelMetrics; detail?: string }) {
-  return <Panel title="Model usage" detail={detail}>
+  return <Panel title="Inference usage" detail={detail}>
     {metrics ? <div className="metric-grid four">
       <Metric label="Requests" value={number(metrics.requests)} detail={`${number(metrics.failures)} failures`} />
       <Metric label="Cache hits" value={number(metrics.cache_hits)} />
       <Metric label="Tokens" value={number(metrics.input_tokens + metrics.output_tokens)} detail={`${number(metrics.input_tokens)} in · ${number(metrics.output_tokens)} out`} />
       <Metric label="Cumulative call latency" value={`${number(metrics.latency_ms)} ms`} detail={metrics.estimated_cost_usd === null ? 'Cost unavailable' : `Estimated cost $${metrics.estimated_cost_usd.toPrecision(3)} USD`} />
-    </div> : <Empty icon={Bot} title="No model usage recorded" detail="Open a completed research run to see its debate metrics." />}
+    </div> : <Empty icon={Bot} title="No inference usage recorded" detail="Open a completed research run to see its debate metrics." />}
   </Panel>
 }
 
@@ -232,8 +231,8 @@ export function DebateView({ debate, events, pending, openEvidence, voiceRun }: 
       {thesis && (
         <Panel title="Final thesis" action={<InferenceBadge mode={thesis.mode} />}>
           <p className="muted">{{
-            frontier: 'Model responses supplied all openings, challenges, revisions, and the judgment.',
-            mixed: 'This debate combined model responses with cached stages or deterministic logic. The activity log shows each stage.',
+            frontier: 'Live synthesis supplied all openings, challenges, revisions, and the judgment.',
+            mixed: 'This debate combined live synthesis with cached stages or deterministic logic. The activity log shows each stage.',
             deterministic: 'The debate used source screening and quantitative rules.',
             replayed: 'This debate reused validated responses from a prior run.',
           }[thesis.mode]}</p>

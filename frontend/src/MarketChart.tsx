@@ -196,7 +196,7 @@ export default function MarketChart({ market: recorded, pending, symbol }: {
         </>
       ) : (
         <div className="no-market">
-          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'The provider returned no closing prices for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
+          <Empty icon={ChartNoAxesCombined} title={pending ? 'Retrieving market data' : 'No market series available'} detail={pending ? 'Closing prices will appear when the run returns a market series.' : market ? 'No closing prices were returned for this snapshot.' : 'Price history requires a run with closing prices from a market source.'} />
           {market && <SourceLink url={market.source_url} label={sourceLabel} />}
           {!market && !pending && <div className="muted">
             No authorized closing-price snapshot is available for this view.

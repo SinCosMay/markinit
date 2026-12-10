@@ -1,7 +1,7 @@
 import {
   Activity, ArrowRight, ArrowUpRight, AudioLines, BriefcaseBusiness, ChartNoAxesCombined,
   ChevronRight, Fingerprint, FlaskConical, Gauge, History, LoaderCircle, Menu, PanelLeftClose,
-  PanelLeftOpen, Radar, Settings2, ShieldCheck, X,
+  PanelLeftOpen, Radar, ShieldCheck, X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, MouseEvent, ReactNode } from 'react'
@@ -13,7 +13,6 @@ import EvidenceView, { withheld } from './EvidenceView'
 import ForecastView from './ForecastView'
 import MarketChart from './MarketChart'
 import PortfolioView from './PortfolioView'
-import SettingsView from './SettingsView'
 import ShockView from './ShockView'
 import { Badge, Empty, InferenceBadge, Loading, Metric, Notice, Panel, RefList, date, percent, timestamp } from './ui'
 
@@ -25,7 +24,6 @@ const pages = {
   portfolio: { nav: 'Paper portfolio', title: 'Paper portfolio', description: 'Review allocations, concentration limits, and modeled stress outcomes.', icon: BriefcaseBusiness },
   shocks: { nav: 'Market shocks', title: 'Market shock lab', description: 'Evaluate a submitted event or test a hypothetical price move against a baseline.', icon: FlaskConical },
   audit: { nav: 'Audit & lineage', title: 'Audit & lineage', description: 'Trace how the desk reached a result and which sources it used.', icon: Activity },
-  settings: { nav: 'Provider settings', title: 'Provider settings', description: 'Manage model connections and choose which models the research desk uses.', icon: Settings2 },
 }
 type Page = keyof typeof pages
 type Scope = 'research' | 'shock'
@@ -36,26 +34,22 @@ type LocationState = {
   symbol: string | null
   citation: string | null
   scope: Scope
-  chatgpt: 'connected' | 'failed' | null
 }
 
 function readLocation(): LocationState {
   const url = new URL(window.location.href)
   const hash = url.hash.slice(1)
-  const settings = url.searchParams.get('settings') === '1'
-  const outcome = settings ? url.searchParams.get('chatgpt') : null
   return {
-    page: settings ? 'settings' : Object.hasOwn(pages, hash) ? hash as Page : 'research',
+    page: Object.hasOwn(pages, hash) ? hash as Page : 'research',
     run: url.searchParams.get('run'),
     shock: url.searchParams.get('shock'),
     symbol: url.searchParams.get('symbol'),
     citation: url.searchParams.get('citation'),
     scope: url.searchParams.get('scope') === 'shock' ? 'shock' : 'research',
-    chatgpt: outcome === 'connected' || outcome === 'failed' ? outcome : null,
   }
 }
 
-function makeUrl(patch: Partial<Omit<LocationState, 'chatgpt'>>) {
+function makeUrl(patch: Partial<LocationState>) {
   const url = new URL(window.location.href)
   const { page, ...values } = patch
   if (page) {
@@ -104,7 +98,6 @@ function SidebarContent({ current, service, select, companies, symbol, browse, r
   const groups: { name: string; items: Page[] }[] = [
     { name: 'Research', items: ['research', 'forecasts', 'debate', 'evidence'] },
     { name: 'Risk & oversight', items: ['portfolio', 'shocks', 'audit'] },
-    { name: 'Workspace', items: ['settings'] },
   ]
   return <>
     <div className="sidebar-head">
@@ -233,7 +226,7 @@ export default function App() {
   const main = useRef<HTMLElement>(null)
   const universe = useCompanies()
   const health = useResource<{ status: string }>('health')
-  const recorded = useResource<{ run_id: string; symbol: string; executed_at: string; models: string[] } | null>(
+  const recorded = useResource<{ run_id: string; symbol: string; executed_at: string } | null>(
     !location.run && !location.shock && location.page === 'research'
       ? 'recorded' + (location.symbol ? '?symbol=' + encodeURIComponent(location.symbol) : '') : null,
   )
@@ -280,12 +273,6 @@ export default function App() {
       window.removeEventListener('hashchange', restore)
     }
   }, [])
-
-  useEffect(() => {
-    if (location.page === 'settings' && new URLSearchParams(window.location.search).get('settings') === '1') {
-      window.history.replaceState(window.history.state, '', makeUrl({ page: 'settings' }))
-    }
-  }, [location])
 
   useEffect(() => {
     if (shock.result && shock.result.baseline_run_id !== location.run) {
@@ -370,8 +357,7 @@ export default function App() {
   const displayRun = page === 'shocks' ? shock.result ?? research.result : errorRun.result
   const replayRun = displayRun && ('run_id' in displayRun ? displayRun.run_id : displayRun.id)
   const recordedMode = displayRun && ('debate' in displayRun ? displayRun.debate.thesis.mode : displayRun.revised_thesis.mode)
-  const displayEvents = displayRun === shock.result ? shock.events : research.events
-  const recordedAt = displayRun && ('provenance' in displayRun ? displayRun.provenance?.created_at : displayEvents[0]?.at)
+  const recordedAt = displayRun && ('provenance' in displayRun ? displayRun.provenance?.created_at : (displayRun === shock.result ? shock.events : research.events)[0]?.at)
   const recordedReplay = !!replayRun && !startedRuns.has(replayRun)
   const service = health.data?.status === 'ok' ? 'Online' : health.error || health.data ? 'Unavailable' : 'Checking'
   const sidebar = {
@@ -404,7 +390,6 @@ export default function App() {
         setChoice('')
         navigate({ page: 'research', run, symbol, scope: 'research', shock: null, citation: null })
       }} />,
-    settings: <SettingsView chatgpt={location.chatgpt} metrics={research.result?.debate.metrics} runId={research.result?.run_id} />,
   }[page]
 
   return (
@@ -436,7 +421,7 @@ export default function App() {
             </button>
             <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true" /><strong>{pages[page].nav}</strong></div>
           </div>
-          {page !== 'settings' && recordedReplay
+          {recordedReplay
             ? <Badge value="replay" label={recordedMode === 'mixed'
               ? 'Recorded replay · mixed inference' : 'Recorded replay'} />
             : <span className="paper-label"><span /><span>Paper research</span></span>}
@@ -444,7 +429,7 @@ export default function App() {
         <main ref={main} id="main-content" className="main" tabIndex={-1}>
           <div className="page-head">
             <div><h1>{pages[page].title}</h1><p>{pages[page].description}</p></div>
-            {page !== 'settings' && <div className="research-controls" data-expanded={showResearchControls}>
+            <div className="research-controls" data-expanded={showResearchControls}>
               <button type="button" className="button secondary research-toggle" aria-expanded={showResearchControls}
                 aria-controls="research-form" onClick={() => setShowResearchControls(!showResearchControls)}>
                 <Radar size={16} aria-hidden="true" /> Research options
@@ -462,23 +447,17 @@ export default function App() {
                 </button>
                 <label className="checkbox-label refresh"><input type="checkbox" checked={refresh} onChange={(event) => setRefresh(event.target.checked)} /> Refresh source data</label>
               </form>
-            </div>}
+            </div>
           </div>
-          {page !== 'settings' && <>
-            {recordedReplay && recordedAt && <p className="recorded-meta muted">
-              Recorded {timestamp(recordedAt)}
-              {Array.from(new Set(displayEvents.flatMap(event => event.inference?.source === 'live' && event.inference.model
-                ? [event.inference.model] : []))).map(model => <span key={model}> · {model}</span>)}
-            </p>}
-            {page === 'research' && !location.run && !sending && recorded.data === undefined && !recorded.error && <Loading text="Looking for a recorded analysis" />}
-            {recorded.error && <Notice text={recorded.error} retry={recorded.reload} />}
-            {page === 'research' && !location.run && recorded.data === null && <p className="recorded-meta muted">No completed recording is available for this company. Run research to start an analysis.</p>}
-            {sending && <p className="muted" role="status">Research is in progress. Open the audit trail when the run finishes.</p>}
-            {universe.error && <Notice text={'Company list: ' + universe.error} retry={universe.reload} />}
-            {submitError && <Notice text={submitError} />}
-            {errorRun.error && <Notice text={errorRun.error} retry={errorRun.state === 'failed' ? undefined : errorRun.reload} />}
-            {pagePending && <Loading text={page === 'shocks' || scopedShock ? 'Shock evaluation in progress' : 'Research run in progress'} />}
-          </>}
+          {recordedReplay && recordedAt && <p className="recorded-meta muted">Recorded {timestamp(recordedAt)}</p>}
+          {page === 'research' && !location.run && !sending && recorded.data === undefined && !recorded.error && <Loading text="Looking for a recorded analysis" />}
+          {recorded.error && <Notice text={recorded.error} retry={recorded.reload} />}
+          {page === 'research' && !location.run && recorded.data === null && <p className="recorded-meta muted">No completed recording is available for this company. Run research to start an analysis.</p>}
+          {sending && <p className="muted" role="status">Research is in progress. Open the audit trail when the run finishes.</p>}
+          {universe.error && <Notice text={'Company list: ' + universe.error} retry={universe.reload} />}
+          {submitError && <Notice text={submitError} />}
+          {errorRun.error && <Notice text={errorRun.error} retry={errorRun.state === 'failed' ? undefined : errorRun.reload} />}
+          {pagePending && <Loading text={page === 'shocks' || scopedShock ? 'Shock evaluation in progress' : 'Research run in progress'} />}
           {view}
         </main>
       </div>
