@@ -219,6 +219,11 @@ def shock_status(run_id: str, request: Request):
     engine = desk(request)
     row = row_for(engine, run_id, "shock")
     result = row["result"]
+    if result:
+        scenario = result.get("hypothetical_policy_forecast")
+        if scenario and engine.store.invalid_graph_members(run_id).intersection(scenario["evidence_ids"]):
+            result["hypothetical_policy_forecast"] = None
+            result["reasons"].insert(0, "Historical scenario evidence changed. Reevaluate the scenario.")
     if result and result["status"] == "verified":
         invalid = engine.store.invalid_graph_members(run_id)
         lost_proof = [

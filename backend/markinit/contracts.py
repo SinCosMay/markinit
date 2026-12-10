@@ -238,7 +238,7 @@ class RunEvent(Contract):
 
 
 class ShockRequest(Contract):
-    title: str = Field(min_length=1, max_length=160)
+    title: str = Field(default="Market event", min_length=1, max_length=160)
     text: str = Field(min_length=1, max_length=24_000)
     source_url: HttpUrl | None = None
     published_at: AwareDatetime | None = None
@@ -293,6 +293,7 @@ class ShockResult(Contract):
     revised_forecast: Forecast
     event_conditioned_forecast: EventConditionedForecast | None = None
     policy_market_observation: PolicyMarketObservation | None = None
+    hypothetical_policy_forecast: EventConditionedForecast | None = None
     previous_thesis: Thesis
     revised_thesis: Thesis
     deliberation_rerun: bool | None = None

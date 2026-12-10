@@ -44,14 +44,21 @@ _METRICS = tuple(re.compile(pattern) for pattern in (
     rf"{_ISSUER} (?:reported|posted|recorded) {_METRIC} of {_INR} on a {_BASIS} basis (?:for|during) {_PERIOD}",
     rf"{_ISSUER} (?:reported|posted|recorded) {_INR} (?:in|of) {_STATISTIC} (?:for|during) {_PERIOD}",
     rf"for {_PERIOD}, {_ISSUER}(?:['’]s)? {_STATISTIC} (?:was|stood at|came in at) {_INR}",
+    rf"{_ISSUER}(?:['’]s|:)? {_PERIOD} {_STATISTIC} (?:was|stood at|came in at|of|at) {_INR}",
+    rf"{_ISSUER}(?:['’]s|:)? {_STATISTIC} (?:of|at) {_INR} (?:for|in|during) {_PERIOD}",
+    rf"{_ISSUER} (?:reports|posts|records|announces) {_STATISTIC} (?:of|at) {_INR} (?:for|in|during) {_PERIOD}",
 ))
-_MOVE = r"(?P<direction>rose|grew|increased|expanded|declined|fell|decreased|dropped)"
+_MOVE = r"(?P<direction>rose|grew|increased|expanded|climbed|surged|jumped|up|declined|fell|decreased|dropped|slipped|down)"
 _CHANGE = r"(?P<changeunit>%|per cent|percent|percentage points|basis points|bps)"
 _BASELINE = r"(?P<comparison>year[- ]on[- ]year|quarter[- ]on[- ]quarter|yoy|qoq)"
 _DIRECTIONS = tuple(re.compile(p) for p in (
     rf"{_ISSUER}(?:['’]s)? {_STATISTIC} {_MOVE} by {_NUMBER}\s*{_CHANGE} {_BASELINE} (?:in|for) {_PERIOD}",
     rf"{_ISSUER}(?:['’]s)? {_STATISTIC} (?:in|for) {_PERIOD} {_MOVE} by {_NUMBER}\s*{_CHANGE} {_BASELINE}",
     rf"{_ISSUER}(?:['’]s)? {_STATISTIC} {_MOVE} {_NUMBER}\s*{_CHANGE} {_BASELINE} (?:in|for) {_PERIOD}",
+    rf"{_ISSUER}(?:['’]s|:)? {_STATISTIC} (?:was )?{_MOVE} (?:by )?{_NUMBER}\s*{_CHANGE} {_BASELINE} (?:in|for|during) {_PERIOD}",
+    rf"{_ISSUER}(?:['’]s|:)? {_PERIOD} {_STATISTIC} (?:was )?{_MOVE} (?:by )?{_NUMBER}\s*{_CHANGE} {_BASELINE}",
+    rf"for {_PERIOD}, {_ISSUER}(?:['’]s)? {_STATISTIC} (?:was )?{_MOVE} (?:by )?{_NUMBER}\s*{_CHANGE} {_BASELINE}",
+    rf"{_ISSUER}(?:['’]s|:)? {_STATISTIC} (?:was )?{_MOVE} (?:by )?{_NUMBER}\s*{_CHANGE} (?:in|for|during) {_PERIOD},? {_BASELINE}",
 ))
 _DISCLOSURE = re.compile(
     rf"{_ISSUER} (?:has )?(?:informed|notified|advised) (?:the )?exchange (?:about|of|regarding|on) "
@@ -152,7 +159,8 @@ def normalize_quote(value: str) -> str:
 def _issuer(value: str) -> str:
     plain = value.casefold().removesuffix("'s").removesuffix("’s")
     normalized = re.sub(r" (?:limited|ltd\.?)$", "", plain)
-    company = COMPANIES.get(normalized.upper())
+    aliases = {"reliance": "RELIANCE", "airtel": "BHARTIARTL", "bharti airtel": "BHARTIARTL"}
+    company = COMPANIES.get(aliases.get(normalized, normalized.upper()))
     return company.name.casefold() if company else normalized
 
 
@@ -283,7 +291,7 @@ def _parse(text: str) -> tuple[tuple[str, ...], Decimal | bool] | None:
                 unit = "percent"
             comparison = p["comparison"]
             comparison = "yoy" if comparison.startswith("year") or comparison == "yoy" else "qoq"
-            if p["direction"] in {"declined", "fell", "decreased", "dropped"}:
+            if p["direction"] in {"declined", "fell", "decreased", "dropped", "slipped", "down"}:
                 amount = -amount
             return (("change", issuer, p["basis"], _NOUNS.get(p["metric"], p["metric"]), period,
                      comparison, unit), amount)
@@ -337,7 +345,8 @@ def extract_claims(value: str, *, notice: bool = False) -> tuple[Claim, ...]:
         for match in re.finditer(r"\r?\n+", value):
             before = value[:match.start()].rsplit("\n", 1)[-1]
             after = value[match.end():].split("\n", 1)[0]
-            if _notice_phrase(before) or _notice_phrase(after):
+            if (_notice_phrase(before) or _notice_phrase(after)
+                    or (_parse(normalize_quote(before)) is not None and _parse(normalize_quote(after)) is not None)):
                 boundaries.add((match.start(), match.end()))
     start = 0
     claims = []

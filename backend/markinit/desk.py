@@ -45,6 +45,8 @@ from .graph import include_baseline, invalidate_graph, market_node_id, research_
 from .inference_budget import InferenceBudget, live_inference_disabled
 from .judge_recovery import RecoveryRejected, recover_judgment
 from .market_input import MarketInput, benchmark_symbol, public_market_enabled
+from .policy_scenario import rate_move
+from .policy_scenario import scenario as policy_scenario
 from .quant import forecast, portfolio, validated_prices
 from .settings import ProviderSettings
 from .store import Store
@@ -689,6 +691,36 @@ class Desk:
                            "The statistical forecast and recorded holdings retain the baseline inputs.")
         if status == "verified":
             await self._prime_policy_history(run_id, statistical, evidence, all_evidence)
+        hypothetical_result = None
+        scenario_sources = []
+        requested_move = rate_move(shock.text)
+        if status in {"hypothetical", "unverified"} and requested_move is not None:
+            # This branch does not publish the submission, issue forecasts, or rebalance.
+            archived_benchmark = None
+            if graph := self.store.graph(baseline.run_id):
+                for edge in graph.edges:
+                    if edge.target == baseline.forecast.id and edge.relation == "market input":
+                        item = self.store.market_input(baseline.run_id, edge.source)
+                        if item and item.symbol == baseline.forecast.benchmark:
+                            archived_benchmark = item
+                            break
+            history = [item for item in all_evidence if repo_change(item)]
+            if (os.getenv("MARKINIT_RBI_POLICY_RESOLUTIONS") == "1"
+                    and os.getenv("MARKINIT_EVIDENCE_MODE") != "off"):
+                try:
+                    async with asyncio.timeout(20):
+                        docs = await connectors.fetch_rbi_policy_history(
+                            baseline.forecast.as_of, {str(item.source_url) for item in history},
+                        )
+                    history = [*history, *assess(docs, []).evidence]
+                except (TimeoutError, connectors.ConnectorUnavailable):
+                    reasons.append("Some historical policy sources could not be refreshed.")
+            hypothetical_result, note = policy_scenario(baseline, archived_benchmark, history, requested_move)
+            reasons.append(note)
+            if hypothetical_result:
+                scenario_sources = [item for item in history if item.id in hypothetical_result.evidence_ids]
+        elif status in {"unverified", "contradicted"}:
+            reasons.append("To explore this claim without asserting it as fact, resubmit as a hypothetical scenario with an assumed price move.")
         changed = changed or market_revision is not None
         debate = baseline.debate
         if changed:
@@ -767,6 +799,7 @@ class Desk:
                 market_revision=market_revision, allocation_recomputed=allocation_recomputed, conditioned=conditioned,
                 historical_support=[item for item in all_current if conditioned and item.id in conditioned.evidence_ids],
                 observation=observation, observation_inputs=observation_inputs,
+                hypothetical_result=hypothetical_result, scenario_sources=scenario_sources,
             )
         await emit(RunEvent(
             stage="shock", actor="desk", state="complete", message="Comparison and evidence trail recorded.",
@@ -776,15 +809,17 @@ class Desk:
         self, run_id, baseline, shock, affected, sectors, evidence, status, canonical, debate,
         statistical, paper, scenario_impact, reasons, deliberation_rerun, supporting_evidence,
         *, market_revision=None, allocation_recomputed=False, conditioned=None, historical_support=(),
-        observation=None, observation_inputs=None,
+        observation=None, observation_inputs=None, hypothetical_result=None, scenario_sources=(),
     ):
         graph_inputs = [*canonical, *supporting_evidence, *historical_support] if status == "verified" else baseline.evidence
+        graph_inputs = [*graph_inputs, *scenario_sources]
         source_evidence = list({item.id: item for item in graph_inputs}.values())
         payload = ShockResult(
             id=run_id, baseline_run_id=baseline.run_id, title=shock.title, status=status,
             affected_companies=[company.symbol for company in affected], affected_sectors=sectors,
             evidence=evidence, source_evidence=source_evidence, previous_forecast=baseline.forecast, revised_forecast=statistical,
             event_conditioned_forecast=conditioned, policy_market_observation=observation,
+            hypothetical_policy_forecast=hypothetical_result,
             previous_thesis=baseline.debate.thesis, revised_thesis=debate.thesis,
             deliberation_rerun=deliberation_rerun,
             previous_portfolio=baseline.portfolio, revised_portfolio=paper,
@@ -817,6 +852,13 @@ class Desk:
             graph.edges.append(GraphEdge(
                 source=conditioned.baseline_id, target=conditioned.id, relation="statistical baseline",
             ))
+        if hypothetical_result:
+            graph.nodes.append(GraphNode(id=hypothetical_result.id, kind="forecast",
+                                         label="Hypothetical rate sensitivity (not issued)"))
+            graph.edges.extend(GraphEdge(source=key, target=hypothetical_result.id, relation="scenario evidence")
+                               for key in hypothetical_result.evidence_ids)
+            graph.edges.append(GraphEdge(source=hypothetical_result.baseline_id, target=hypothetical_result.id,
+                                         relation="statistical baseline"))
         if observation:
             observation_id = f"policy-observed:{run_id}"
             graph.nodes.append(GraphNode(id=observation_id, kind="claim", label="Observed policy-date market window"))

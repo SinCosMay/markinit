@@ -249,6 +249,7 @@ export interface ShockResult {
     focus_relative_stress_pct: number
     portfolio_relative_stress_pct: number
   } | null
+  hypothetical_policy_forecast?: ShockResult["event_conditioned_forecast"]
   policy_market_observation?: {
     evidence_id: string
     rate_change_bps: number

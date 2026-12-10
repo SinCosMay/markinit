@@ -91,12 +91,12 @@ function ShockForm({ baseline, pending, submit }: {
 
   async function evaluate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const title = draft.title.trim()
+    const title = draft.title.trim() || draft.text.trim().slice(0, 160)
     const text = draft.text.trim()
     const source = draft.source.trim()
     const published = draft.published.trim()
     const move = draft.move.trim() ? Number(draft.move) : null
-    if (!title || !text) return setError('Enter a title and the event text.')
+    if (!text) return setError('Enter the event text.')
     if (source && !/^https?:\/\//i.test(source)) return setError('Enter an HTTP or HTTPS source URL.')
     if (published && (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(published) || !Number.isFinite(Date.parse(published)))) {
       return setError('Enter an ISO 8601 timestamp with a time zone, or leave the timestamp blank.')
@@ -140,14 +140,14 @@ function ShockForm({ baseline, pending, submit }: {
           : !official ? 'The official-source example needs an available verified exchange, filing, or regulator passage in the baseline.' : 'Choose an example to fill in the form for review and editing.'}</p>
       </div>
       <form className="shock-form" onSubmit={evaluate}>
-        <label>Event title <input required maxLength={160} value={draft.title} onChange={(event) => field('title', event.target.value)} placeholder="Enter a short title" /></label>
+        <label>Event title <small>Optional</small><input maxLength={160} value={draft.title} onChange={(event) => field('title', event.target.value)} placeholder="Enter a short title" /></label>
         <label>Load a text document <small>Optional</small><input type="file" accept=".txt,.md,.csv,.json,.html,.xml"
           disabled={pending || sending} onChange={(event) => {
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
             void loadText(file)
           }} /></label>
-        <label>Event text <textarea required rows={5} maxLength={24_000} value={draft.text} onChange={(event) => field('text', event.target.value)} placeholder="Paste a disclosure or describe a scenario" /></label>
+        <label>Event text <textarea required rows={5} maxLength={24_000} value={draft.text} onChange={(event) => field('text', event.target.value)} placeholder="Paste a disclosure or enter an RBI rate hike/cut in basis points" /></label>
         <div className="form-grid">
           <label>Claimed source URL <small>Optional</small><input type="url" value={draft.source} onChange={(event) => field('source', event.target.value)} placeholder="https://…" /></label>
           <label>Claimed publication time <small>Optional</small><input value={draft.published} onChange={(event) => field('published', event.target.value)} placeholder="YYYY-MM-DDTHH:mm:ss+05:30" /></label>
@@ -274,6 +274,19 @@ export default function ShockView({ baseline, result, events, pending, submit, g
               detail="Contribution of the focus position under historical analogue stress" />
           </div>
           <RefList ids={result.event_conditioned_forecast.evidence_ids} open={openEvidence} />
+        </Panel>}
+        {result.hypothetical_policy_forecast && <Panel title="Hypothetical rate scenario · not a verified event"
+          detail="Exploratory historical sensitivity only. The factual forecast, thesis and holdings remain unchanged.">
+          <div className="metric-grid">
+            <Metric label="Scenario probability" value={percent(result.hypothetical_policy_forecast.probability)}
+              detail={points(100 * result.hypothetical_policy_forecast.adjustment, ' percentage points')} />
+            <Metric label="Requested rate change" value={String(result.hypothetical_policy_forecast.rate_change_bps) + " bps"}
+              detail={String(result.hypothetical_policy_forecast.historical_events) + " completed historical decisions"} />
+            <Metric label="Focus holding downside contribution" value={points(result.hypothetical_policy_forecast.portfolio_relative_stress_pct)}
+              detail="Relative stress; not a prediction of total portfolio return" />
+          </div>
+          <p className="muted">Approximate uncapped change interval: {points(100 * result.hypothetical_policy_forecast.residual_interval[0], ' pp')} to {points(100 * result.hypothetical_policy_forecast.residual_interval[1], ' pp')}.</p>
+          <RefList ids={result.hypothetical_policy_forecast.evidence_ids} open={openEvidence} />
         </Panel>}
         {sourceChanges.length > 0 && <Panel title="Changes to retrieved evidence">
           <div className="evidence-list">{sourceChanges.map((item) => <EvidenceCard key={item.id} item={item} open={openEvidence} />)}</div>

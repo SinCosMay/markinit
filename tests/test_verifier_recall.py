@@ -139,3 +139,18 @@ def test_notice_recovers_complete_atomic_claim_with_unchanged_connector_boundary
 ])
 def test_published_form_projected_into_atomic_scope(source, claim, expected):
     assert citation_entailment(source, claim) == expected
+
+
+@pytest.mark.parametrize(("claim","expected"), [
+    ("Reliance: consolidated net profit up 12% YoY in Q2 FY2027.", "entailed"),
+    ("Reliance Q2 FY2027 consolidated net profit was up 12% year-on-year.", "entailed"),
+    ("Reliance consolidated net profit down 12% YoY in Q2 FY2027.", "contradicted"),
+    ("Reliance consolidated net profit up 13% YoY in Q2 FY2027.", "contradicted"),
+    ("Reliance standalone net profit up 12% YoY in Q2 FY2027.", "insufficient"),
+    ("Reliance profit up 12%.", "insufficient"),
+    ("Reliance consolidated net profit up 12% QoQ in Q2 FY2027.", "insufficient"),
+    ("Reliance consolidated net profit up 12% YoY in Q3 FY2027.", "insufficient"),
+])
+def test_financial_headline_preserves_material_scope(claim, expected):
+    source = "Reliance Industries Limited consolidated net profit grew by 12% year-on-year in Q2 FY2027."
+    assert citation_entailment(source, claim) == expected
