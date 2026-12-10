@@ -1,5 +1,26 @@
 # PromptWaves final verification
 
+## Recorded-first judging and Free inference
+
+The homepage can open [the price-backed HDFC Bank recording](https://markinit.vercel.app/?symbol=HDFCBANK&run=ecdd7a49566b4879b630dedf09a221f0). It is marked as mixed inference. Three openings, two rebuttals and the separate judge returned accepted Gemini 3.1 Flash-Lite responses. The remaining rebuttal used deterministic fallback after schema validation rejected the model response. The seven attempted requests reported 2,705 input tokens, 729 output tokens and 28,231 ms cumulative latency. These are historical provider-reported measurements. Reopening the recording starts no new model request.
+
+The recording pairs the six accepted model stages with authorized Yahoo Finance closes through December 8, a 46.15% statistical outperformance estimate over 20 sessions, three paper positions, three stress cases and 16 citation references. Yahoo returned a row without a usable closing price on December 9. The chart keeps the most recent complete observation.
+
+The public router requires a verified Free project and supports Groq GPT-OSS 120B and 20B and eligible Gemini 3.1 Flash-Lite, 3.5 Flash-Lite and 3.8 Flash models. Local tests use mocked responses and isolated PostgreSQL. The Free provider credentials and account limits have yet to be verified, so the current release serves recordings and deterministic research. Actual Groq benchmarks, live provider failover and a complete seven-stage price-backed panel remain unverified. [Free provider setup and budget controls](INFERENCE_BUDGETS.md)
+
+## Independent verifier checks
+
+The release recognizes additional official filing forms, fiscal closing dates for documented March year-end issuers, rupee denominations, dividend approval conditions and RBI decision wording. On 33 open development fixtures targeting those forms, baseline `89b28c2` recognized 0/9 supported claims and 1/6 contradictions. Commit `b6f8e81` recognized 9/9 supported claims and 6/6 contradictions. Both withheld all 18 insufficient cases. These [open regressions](../tests/test_verifier_recall.py) exercise the changed forms and their numerical, temporal and modality boundaries. Broader recall remains unresolved.
+
+| Independent corpus | Supported claims accepted | Unsupported claims accepted | Scope |
+| --- | ---: | ---: | --- |
+| Original financial integrity set | 0/18 | 0/30 | Exact locked rerun |
+| New financial-disclosure set | 0/40 | 0/40 | 8 compact numeric and 32 broader positive cases |
+
+Both citation verdicts and intake agreed on these results. The new set was sealed before the reviewer inspected either implementation. The original 48-case source screen also retained all 12 sources intended for quarantine and incorrectly withheld 2 of 36 legitimate sources. Source screening and claim admission measure different outcomes. These single-source synthetic tests did not exercise live evidence retrieval.
+
+A separate local-model evaluation used independently written 45- and 50-case corpora. The normalized guard matched the preceding guarded local model, accepting 0/19 and 1/22 supported cases respectively with zero misleading admissions. Provenance-scoped local NLI alone admitted 11/22 supports and 8/22 misleading cases on the 50-case corpus. Both runs isolated all hypotheticals. The riskier semantic method and normalized guard remain offline experiments. [Local methods and model](LOCAL_ENTAILMENT_EXPERIMENT.md)
+
 ## Authorized market-data follow-up
 
 The operator reported organizer authorization for the Yahoo Finance snapshots in the hackathon demo. The December 10 follow-up staged five years of adjusted history outside Git. Production [market version](https://markinit.vercel.app/api/market/version) reported seven series through the latest common session, December 8, 2026.
@@ -21,13 +42,13 @@ A separate offline candidate adds a zero-centred, regularized coefficient for th
 | Existing statistical forecast | 0.2428 |
 | Regularized signed-change candidate | 0.2141 |
 
-The candidate improved on the statistical forecast for four of six equities on those same four dates, worsened for INFY and HDFCBANK, and beat fixed 50% for two equities. The equity results share dates and are correlated. Four holdout dates and realized rates without a market-expectation series do not establish a robust or causal adjustment. The candidate is offline only.
+The candidate improved on the statistical forecast for four of six equities on those same four dates, worsened for INFY and HDFCBANK, and beat fixed 50% for two equities. Omitting any one scored date gave a TCS Brier difference between −0.0362 and −0.0255. This omits an evaluation loss without refitting the earlier windows. The equity results share dates and are correlated. Four holdout dates and realized rates without a market-expectation series do not establish a robust or causal adjustment. The candidate is offline only.
 
 ```sh
 PYTHONPATH=backend python scripts/compare_sparse_policy.py india-bis.csv approved-snapshot-directory --symbol TCS
 ```
 
-The input CSV uses BIS series `WS_CBPOL/D.IN` from 2021-12-01 through 2026-12-03. The market input is the seven-series authorized release bundle through 2026-12-08. Raw market data remain outside Git.
+The input CSV uses BIS series `WS_CBPOL/D.IN` from 2021-12-01 through 2026-12-03. The market input is the seven-series authorized bundle through 2026-12-08 with fingerprint `61fd20273073f117f2514e68c0acc9fdfabdc0ae74703bf7c7dbe40a9bba8b56`. Raw market data remain outside Git.
 
 ## Earlier launch measurements
 

@@ -165,3 +165,44 @@ def test_cloud_invocation_budget_clears_revisions_and_finishes_once(monkeypatch,
         assert result["state"] == "failed" and result["error"] == "Cloud invocation budget expired."
     with postgres_store.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM run_lease").fetchone()[0] == 0
+
+
+def test_postgres_provider_quota_reconciles_actual_tokens_across_independent_runs(postgres_store):
+    from markinit.inference_budget import BudgetDenied, InferenceBudget, InferenceLimits
+
+    first = InferenceBudget(postgres_store.path, InferenceLimits(), run_id="free-first")
+    second = InferenceBudget(postgres_store.path, InferenceLimits(), run_id="free-second")
+    account = {"provider_scope": "provider-org", "project_limits": (10, 100, 20)}
+    original = first.reserve(60, 20, **account, model_scope="model-a", model_limits=(1, 100, 5))
+    with pytest.raises(BudgetDenied, match="project admission"):
+        second.reserve(21, 10, **account, model_scope="model-b", model_limits=(4, 100, 5))
+    first.settle(original, 12, 8)
+    second.reserve(21, 10, **account, model_scope="model-b", model_limits=(4, 100, 5))
+    with pytest.raises(BudgetDenied, match="model admission"):
+        second.reserve(2, 2, **account, model_scope="model-a", model_limits=(1, 100, 5))
+    with postgres_store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM inference_quota_usage").fetchone()[0] == 4
+
+
+def test_priced_recording_requires_live_opening_panel_and_judge_to_display_mixed_result(postgres_store):
+    store = postgres_store
+    frontier = store.create("research", "TCS")
+    priced = store.create("research", "HDFCBANK")
+    trace = InferenceTrace(source="live", provider="gemini", model="fixture-model")
+    with store.connect() as conn:
+        for identifier, mode, market, p in ((frontier, "frontier", None, None),
+                                             (priced, "mixed", {"symbol": "HDFCBANK"}, 0.45)):
+            data = json.dumps({"debate": {"thesis": {"mode": mode}}, "market": market, "forecast": {"probability": p}})
+            conn.execute("UPDATE runs SET state='complete', result=? WHERE id=?", (data, identifier))
+    for actor in ("bull", "bear", "skeptic"):
+        store.event(priced, RunEvent(actor=actor, stage="analysis", state="complete", message="Genuine fixture", inference=trace))
+    options = {"frontier": True, "prefer_priced": True, "allow_priced_mixed": True}
+    assert store.latest(**options)["id"] == frontier
+    store.event(priced, RunEvent(actor="judge", stage="judge", state="complete", message="Genuine fixture", inference=trace))
+    assert store.latest(**options)["id"] == priced
+    assert store.latest(**options, allow_priced=False)["id"] == frontier
+    with store.connect() as conn:
+        conn.execute("UPDATE runs SET result=? WHERE id=?", (json.dumps({
+            "debate": {"thesis": {"mode": "frontier"}}, "market": {"symbol": "TCS"}, "forecast": {"probability": 0.58},
+        }), frontier))
+    assert store.latest(**options)["id"] == frontier

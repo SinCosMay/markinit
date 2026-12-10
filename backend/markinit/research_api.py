@@ -110,13 +110,15 @@ def recorded(request: Request, symbol: str | None = Query(default=None, pattern=
     if os.getenv("MARKINIT_PUBLIC_DEPLOYMENT") != "1":
         return None
     engine = desk(request)
-    row = engine.store.latest(symbol, frontier=True, prefer_priced=True, allow_priced=public_market_enabled())
+    row = engine.store.latest(symbol, frontier=True, prefer_priced=True, allow_priced=public_market_enabled(),
+                              allow_priced_mixed=True)
     if row is None:
         return None
     events = engine.store.events(row["id"])
     models = sorted({event.inference.model for event in events
                      if event.inference and event.inference.model and event.inference.source == "live"})
-    return {"run_id": row["id"], "symbol": row["symbol"], "executed_at": row["created_at"], "models": models}
+    return {"run_id": row["id"], "symbol": row["symbol"], "executed_at": row["created_at"], "models": models,
+            "mode": row["result"]["debate"]["thesis"]["mode"]}
 
 @router.post("/api/research", status_code=202)
 async def run_research(data: ResearchRequest, request: Request):

@@ -321,7 +321,8 @@ export default function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} aria-hidden="true" /><strong>{pages[page].nav}</strong></div>
           {page !== 'settings' && recordedReplay
-            ? <Badge value="replay" label="Recorded replay" />
+            ? <Badge value="replay" label={research.result?.debate.thesis.mode === 'mixed'
+              ? 'Recorded replay · mixed inference' : 'Recorded replay'} />
             : <span className="paper-label"><span /><span>Paper research</span></span>}
         </header>
         <main id="main-content" className="main" tabIndex={-1}>

@@ -171,13 +171,23 @@ class Store:
         return result
 
     def latest(self, symbol: str | None = None, *, frontier: bool = False, prefer_priced: bool = False,
-               allow_priced: bool = True) -> dict | None:
+               allow_priced: bool = True, allow_priced_mixed: bool = False) -> dict | None:
         with self.connect() as conn:
             row = conn.execute(
                 """SELECT id FROM runs
                    WHERE kind='research' AND state='complete' AND result IS NOT NULL
                      AND (?=0 OR symbol=?)
-                     AND (?=0 OR json_extract(result, '$.debate.thesis.mode')='frontier')
+                     AND (?=0 OR json_extract(result, '$.debate.thesis.mode')='frontier'
+                          OR (?=1 AND json_extract(result, '$.debate.thesis.mode')='mixed'
+                              AND json_extract(result, '$.forecast.probability') IS NOT NULL
+                              AND json_extract(result, '$.market') IS NOT NULL
+                              AND (SELECT COUNT(DISTINCT json_extract(payload, '$.actor')) FROM events
+                                   WHERE events.run_id=runs.id
+                                     AND json_extract(payload, '$.inference.source')='live'
+                                     AND ((json_extract(payload, '$.stage')='analysis'
+                                           AND json_extract(payload, '$.actor') IN ('bull','bear','skeptic'))
+                                          OR (json_extract(payload, '$.stage')='judge'
+                                              AND json_extract(payload, '$.actor')='judge'))) = 4))
                      AND (?=1 OR (json_extract(result, '$.forecast.probability') IS NULL
                                   AND json_extract(result, '$.market') IS NULL))
                      AND NOT EXISTS (
@@ -188,8 +198,10 @@ class Store:
                           WHERE used.run_id=runs.id AND used.node_id='used:' || e.id)
                      )
                    ORDER BY CASE WHEN ?=1 AND json_extract(result, '$.forecast.probability') IS NOT NULL
-                                 THEN 0 ELSE 1 END, created_at DESC LIMIT 1""",
-                (int(symbol is not None), symbol or "", int(frontier), int(allow_priced), int(prefer_priced)),
+                                 THEN CASE WHEN json_extract(result, '$.debate.thesis.mode')='frontier' THEN 0 ELSE 1 END
+                                 ELSE 2 END, created_at DESC LIMIT 1""",
+                (int(symbol is not None), symbol or "", int(frontier), int(allow_priced_mixed), int(allow_priced),
+                 int(prefer_priced)),
             ).fetchone()
         return self.get(row["id"]) if row else None
 

@@ -154,7 +154,7 @@ class InferenceBudget:
                     conn.execute("BEGIN IMMEDIATE")
                     yield conn
             else:
-                with closing(sqlite3.connect(self._database, uri=True, timeout=0.25)) as conn, conn:
+                with closing(sqlite3.connect(self._database, uri=True, timeout=1.5)) as conn, conn:
                     conn.execute("BEGIN IMMEDIATE")
                     yield conn
         except (sqlite3.Error, psycopg.Error):
