@@ -446,14 +446,22 @@ class Desk:
                     or not archive.market or archive.forecast.probability is None or archive.forecast.benchmark != benchmark):
                 raise RecoveryRejected("The original company or forecast inputs are incomplete.")
             tickers = (*COMPANIES, benchmark)
-            retrieved = await asyncio.gather(*(self._market_input.get(ticker) for ticker in tickers))
-            markets = {ticker: item for ticker, item in zip(tickers, retrieved, strict=True) if item}
-            market_nodes = {market_node_id(item): item for item in markets.values()}
-            if (
-                len(markets) != len(tickers) or markets.get(symbol) != archive.market
-                or set(market_nodes) != {node.id for node in graph.nodes if node.id.startswith("market:")}
-            ):
-                raise RecoveryRejected("The approved market snapshots changed since the original run.")
+            approved = await asyncio.gather(*(self._market_input.get(ticker) for ticker in tickers))
+            sources = {ticker: item for ticker, item in zip(tickers, approved, strict=True) if item}
+            market_nodes = {}
+            for node in graph.nodes:
+                if node.id.startswith("market:"):
+                    series = self.store.market_input(source_id, node.id)
+                    approved_source = sources.get(series.symbol) if series else None
+                    if (not series or not approved_source or market_node_id(series) != node.id
+                            or series.source_url != approved_source.source_url
+                            or series.price_type != approved_source.price_type):
+                        raise RecoveryRejected("An archived market input does not match its lineage or approved source.")
+                    market_nodes[node.id] = series
+            markets = {series.symbol: series for series in market_nodes.values()}
+            if (set(markets) != set(tickers) or len(market_nodes) != len(tickers)
+                    or markets.get(symbol) != archive.market):
+                raise RecoveryRejected("The original approved market snapshots are incomplete.")
             forecasts = {ticker: forecast(ticker, markets[ticker], markets[benchmark]) for ticker in COMPANIES}
             if (
                 forecasts[symbol].model_dump(exclude={"created_at"}) !=
@@ -470,18 +478,22 @@ class Desk:
             config = configs.get("judge", configs.get("default"))
             if not config:
                 raise RecoveryRejected("A live judge connection is unavailable.")
-            evidence = self.store.canonical(symbol)
-            original = verified(archive.evidence)
-            if not original or original != verified(evidence):
-                raise RecoveryRejected("The verified evidence changed since the original run.")
+            evidence = archive.evidence
+            original = verified(evidence)
+
+            def still_verified():
+                current = verified(self.store.canonical(symbol))
+                return original and all(current.get(key) == value for key, value in original.items())
+
+            if not still_verified():
+                raise RecoveryRejected("The original verified evidence is no longer current.")
             debate = await recover_judgment(
                 archive, self.store.events(source_id), evidence, config,
                 InferenceBudget.from_env(self.store.path, run_id=run_id), emit,
             )
             async with self.lineage_transaction():
-                evidence = self.store.canonical(symbol)
-                if verified(evidence) != original:
-                    raise RecoveryRejected("The verified evidence changed during judgment.")
+                if not still_verified():
+                    raise RecoveryRejected("The original evidence changed during judgment.")
                 payload = archive.model_copy(update={
                     "run_id": run_id, "evidence": evidence, "debate": debate,
                     "provenance": self.provenance(run_id, evidence),

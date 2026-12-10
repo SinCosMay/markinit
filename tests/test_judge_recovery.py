@@ -20,7 +20,7 @@ from test_debate import reply, synthetic_evidence
 from test_integration import series
 
 
-@pytest.mark.parametrize("scenario", ("success", "evidence", "market", "audit", "truncated", "quota"))
+@pytest.mark.parametrize("scenario", ("success", "evidence", "market", "archive", "audit", "truncated", "quota"))
 def test_operator_recovery(monkeypatch, tmp_path, scenario):
     monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
     monkeypatch.setenv("MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR", str(tmp_path))
@@ -90,11 +90,17 @@ def test_operator_recovery(monkeypatch, tmp_path, scenario):
             market_node_id(market): market for market in markets.values()
         })
         for ticker, market in markets.items():
-            if scenario == "market" and ticker == BENCHMARK:
+            if ticker == BENCHMARK and scenario in {"success", "market"}:
                 bars = market.bars.copy()
                 bars[0] = bars[0].model_copy(update={"close": bars[0].close + 1})
-                market = market.model_copy(update={"bars": bars})
+                changes = {"bars": bars}
+                if scenario == "market":
+                    changes["source_url"] = "https://different.synthetic.invalid/benchmark"
+                market = market.model_copy(update=changes)
             (tmp_path / f"{ticker}.json").write_text(market.model_dump_json())
+        if scenario == "archive":
+            with engine.store.connect() as connection:
+                connection.execute("DELETE FROM market_inputs WHERE node_id=?", (market_node_id(markets[BENCHMARK]),))
         if scenario == "audit":
             with engine.store.connect() as connection:
                 connection.execute("DELETE FROM events WHERE run_id=? AND seq=?", (source_id, next(
