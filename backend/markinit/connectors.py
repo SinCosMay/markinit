@@ -41,6 +41,31 @@ _RBI_RESOLUTION = re.compile(
     r'<a\s+href="https://www\.rbi\.org\.in/scripts/BS_PressReleaseDisplay\.aspx\?prid=(\d{1,8})"',
     re.IGNORECASE,
 )
+_RBI_RELEASE = "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid="
+_RBI_DATED_HEADING = re.compile(r"(?m)^\s*Date\s*:\s*([A-Za-z]{3} \d{1,2}, 20\d\d)\s*$")
+# Official primary publications for every signed BIS move in the original
+# five-year study before the December 2026 event. Only URLs and dates are pinned.
+_RBI_ARCHIVE = {
+    "https://www.rbi.org.in/Commonperson/english/scripts/PressReleases.aspx?Id=3356": date(2022, 5, 4),
+    _RBI_RELEASE + "53832": date(2022, 6, 8),
+    _RBI_RELEASE + "54148": date(2022, 8, 5),
+    _RBI_RELEASE + "54465": date(2022, 9, 30),
+    _RBI_RELEASE + "54818": date(2022, 12, 7),
+    _RBI_RELEASE + "55178": date(2023, 2, 8),
+    _RBI_RELEASE + "59692": date(2025, 2, 7),
+    _RBI_RELEASE + "60176": date(2025, 4, 9),
+    _RBI_RELEASE + "60604": date(2025, 6, 6),
+    "https://www.rbi.org.in/scripts/FS_Notification.aspx?Id=13206": date(2025, 12, 5),
+    _RBI_RELEASE + "63742": date(2026, 10, 7),
+}
+_RBI_ARCHIVED_DELTA = re.compile(
+    r"\b(?P<action>increase|raise|reduce|cut)\s+the\s+policy\s+repo\s+rate\s+"
+    r"(?:under\s+the\s+liquidity\s+adjustment\s+facility\s+\(laf\)\s+)?by\s+"
+    r"(?P<delta>\d{1,3}(?:\.\d+)?)\s+(?:bps|basis\s+points)(?:\s+\(bps\))?"
+    r"(?:\s+from\s+\d{1,2}(?:\.\d+)?\s+per\s+cent)?\s+to\s+\d{1,2}(?:\.\d+)?\s+per\s+cent"
+    r"(?:[,]?\s+with\s+immediate\s+effect)?[.;]",
+    re.IGNORECASE,
+)
 _FILING_FEEDS = frozenset({"nse", "nse-results", "nse-integrated", "nse-company", "bse"})
 
 
@@ -284,32 +309,93 @@ async def _rss(client: httpx.AsyncClient, feed: _Feed, company: Company) -> list
 
 async def fetch_rbi_policy_decisions(client: httpx.AsyncClient, *, limit: int = 2) -> list[Document]:
     """Retrieve dated repo changes through links on the fixed RBI policy index."""
+    from .evidence import contains_instruction
+
     _, index = await _get(client, _RBI_POLICY)
     identifiers = list(dict.fromkeys(_RBI_RESOLUTION.findall(index.decode("utf-8", errors="replace"))))[:limit]
 
     async def decision(identifier: str) -> Document | None:
         try:
             source, body = await _get(
-                client, f"https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid={identifier}",
+                client, _RBI_RELEASE + identifier,
             )
         except ConnectorUnavailable:
             return None
         visible = _plain(body.decode("utf-8", errors="replace"))
-        heading = re.search(r"(?m)^\s*Date\s*:\s*([A-Za-z]{3} \d{1,2}, 20\d\d)\s*$", visible)
-        if not heading or not (paragraph := re.search(
-            r"(?im)^\s*2\.\s+([^\n]{1,1600})$", visible[heading.end():],
-        )):
+        heading = _RBI_DATED_HEADING.search(visible)
+        if not heading:
             return None
-        if not (sentence := RBI_DECISION_SENTENCE.search(paragraph[1])):
+        published = _rbi_published(heading[1])
+        if published is None:
             return None
-        date = datetime.strptime(heading[1], "%b %d, %Y").replace(tzinfo=_IST)
+        if contains_instruction(visible):
+            text = visible[:_MAX_DOCUMENT_TEXT]
+        elif (paragraph := re.search(r"(?im)^\s*2\.\s+([^\n]{1,1600})$", visible[heading.end():])) and (
+            sentence := RBI_DECISION_SENTENCE.search(paragraph[1])
+        ):
+            text = sentence[0]
+        else:
+            return None
         return _attest(
             "rbi-policy", source_url=source, retrieval_url=source, title="RBI monetary policy resolution",
-            text=sentence[0], published_at=date.astimezone(UTC), retrieved_at=utcnow(),
+            text=text, published_at=published, retrieved_at=utcnow(),
             publisher="Reserve Bank of India", kind="regulator", symbols=[],
         )
 
     return [item for item in await asyncio.gather(*(decision(key) for key in identifiers)) if item is not None]
+
+
+def _rbi_published(value: str, fmt: str = "%b %d, %Y") -> datetime | None:
+    with contextlib.suppress(ValueError):
+        return datetime.strptime(value, fmt).replace(tzinfo=_IST).astimezone(UTC)
+    return None
+
+
+def archived_policy_change(url: str, day: date, passage: str) -> float | None:
+    if _RBI_ARCHIVE.get(url) != day:
+        return None
+    match = _RBI_ARCHIVED_DELTA.fullmatch(passage)
+    if match is None or not 0 < (delta := float(match["delta"])) <= 150:
+        return None
+    return delta if match["action"].lower() in {"increase", "raise"} else -delta
+
+
+async def fetch_rbi_policy_history(before: date, known_urls: set[str]) -> list[Document]:
+    """Retrieve the fixed official archive for a corroborated pre-close policy shock."""
+    from .evidence import contains_instruction
+
+    async def decision(client: httpx.AsyncClient, url: str, day: date) -> Document | None:
+        try:
+            source, body = await _get(client, url)
+        except ConnectorUnavailable:
+            return None
+        visible = _plain(body.decode("utf-8", errors="replace"))
+        heading = _RBI_DATED_HEADING.search(visible)
+        published = _rbi_published(heading[1]) if heading else None
+        if not heading and url.endswith("?Id=3356"):
+            heading = re.search(r"(?m)^\s*Date\s*:\s*(\d{2}/\d{2}/\d{4})\s*$", visible)
+            published = _rbi_published(heading[1], "%d/%m/%Y") if heading else None
+        if source != url or not heading or not published or published.astimezone(_IST).date() != day:
+            return None
+        # The actual decision precedes the analytical assessment and votes.
+        publication = visible[heading.end():].lstrip()
+        lead = re.split(r"(?im)^\s*(?:growth and inflation outlook|assessment|consequently)\b", publication, maxsplit=1)[0]
+        matches = list(_RBI_ARCHIVED_DELTA.finditer(lead[:1600]))
+        if len(matches) != 1 or contains_instruction(visible):
+            return None
+        return _attest(
+            "rbi-policy-history", source_url=source, retrieval_url=source, title="RBI archived monetary policy decision",
+            text=matches[0][0], published_at=published, retrieved_at=utcnow(),
+            publisher="Reserve Bank of India", kind="regulator", symbols=[],
+        )
+
+    sources = [(url, day) for url, day in _RBI_ARCHIVE.items() if day < before and url not in known_urls]
+    if not sources:
+        return []
+    async with _client() as client:
+        results = await asyncio.gather(*(decision(client, url, day) for url, day in sources))
+    return [item for item in results if item is not None]
+
 
 
 async def _nse_company(client: httpx.AsyncClient, company: Company) -> list[Document]:

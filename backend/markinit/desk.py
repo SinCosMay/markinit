@@ -487,6 +487,27 @@ class Desk:
             for series in markets.values()
         )
 
+    async def _prime_policy_history(
+        self, run_id: str, statistical: Forecast, evidence: list[Evidence], current: list[Evidence],
+    ) -> None:
+        if (os.environ.get("MARKINIT_RBI_POLICY_RESOLUTIONS") != "1"
+                or os.environ.get("MARKINIT_EVIDENCE_MODE") == "off"
+                or statistical.probability is None or statistical.horizon_sessions != 20):
+            return
+        supporting = {source for item in evidence for source in item.corroborates}
+        decisions = {move for item in current if item.id in supporting and (move := repo_change(item))}
+        if len(decisions) != 1:
+            return
+        day, _ = decisions.pop()
+        if not 0 < (day - statistical.as_of).days <= 7:
+            return
+        documents = await connectors.fetch_rbi_policy_history(day, {str(item.source_url) for item in current})
+        if documents:
+            async with self.lineage_transaction():
+                assessed = assess(documents, self.store.canonical())
+                invalidated = self._publish_canonical(run_id, [*assessed.evidence, *assessed.changed])
+                self._schedule_revisions(invalidated, run_id)
+
     async def shock(self, run_id: str, baseline: CompanyResearch, shock: ShockRequest):
         emit = self.event_sink(run_id)
         affected = self.shock_companies(shock, baseline.company)
@@ -585,6 +606,8 @@ class Desk:
         else:
             reasons.append("No newer comparable market snapshot was established. "
                            "The statistical forecast and recorded holdings retain the baseline inputs.")
+        if status == "verified":
+            await self._prime_policy_history(run_id, statistical, evidence, all_evidence)
         changed = changed or market_revision is not None
         debate = baseline.debate
         if changed:
@@ -642,15 +665,15 @@ class Desk:
                             if series and series.symbol == statistical.benchmark:
                                 benchmark = series
                                 break
-                conditioned, method_note = condition_on_policy(
-                    baseline.company, statistical, baseline.market, benchmark, rbi_proof[0], all_current, paper,
-                )
-                reasons.append(method_note)
                 observed_stock = baseline.market
                 observed_benchmark = benchmark
                 if market_revision:
                     observed_stock = market_revision[0].get(baseline.company.symbol)
                     observed_benchmark = market_revision[0].get(statistical.benchmark)
+                conditioned, method_note = condition_on_policy(
+                    baseline.company, statistical, observed_stock, observed_benchmark, rbi_proof[0], all_current, paper,
+                )
+                reasons.append(method_note)
                 observation = observe_policy_window(observed_stock, observed_benchmark, rbi_proof[0])
                 if observation and observed_stock and observed_benchmark:
                     observation_inputs = {series.symbol: series for series in (observed_stock, observed_benchmark)}

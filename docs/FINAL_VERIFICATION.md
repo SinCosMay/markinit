@@ -34,21 +34,29 @@ The operator reported organizer authorization for the Yahoo Finance snapshots in
 
 The public chart explains that Yahoo returned a December 9 row without a usable closing price. The batch retained the December 8 common close. Independently verified RBI decisions with suitable closes can now show the stock and benchmark returns over the observed window. The observed movement does not establish that the decision caused it.
 
-A separate offline candidate adds a zero-centred, regularized coefficient for the signed policy-rate change to the log odds of the pre-event statistical forecast. The candidate trains only on completed prior windows and caps any shift at four percentage points. Using the approved Yahoo closes and [India's BIS policy-rate history](https://data.bis.org/topics/CBPOL/BIS%2CWS_CBPOL%2C1.0/D.IN), eight non-overlapping TCS windows were usable and four could be scored chronologically from April 2025 to October 2026.
+Market Shock can use a signed-change coefficient with a zero-centred normal prior when the existing same-direction analogue calculation has too few observations. The backend retrieves historical RBI publications after corroborating a pre-close submission. It uses strictly prior outcomes, pre-decision baselines, and response windows that do not count any trading-session return twice. The candidate requires at least two comparable signed moves and four walk-forward validation dates. It must beat both comparison baselines after omitting each scored loss in turn, and removing any single training decision must preserve the fitted direction. The issued adjustment is capped at four percentage points. A dated market forecast reaching the policy day bypasses conditioning and can show the observed market window.
 
-| Method | TCS Brier score, lower is better |
-| --- | ---: |
-| Fixed 50% | 0.2500 |
-| Existing statistical forecast | 0.2428 |
-| Regularized signed-change candidate | 0.2141 |
+Using the authorized Yahoo closes and [India's BIS policy-rate history](https://data.bis.org/topics/CBPOL/BIS%2CWS_CBPOL%2C1.0/D.IN), eight non-overlapping windows were usable for each of the six equities. Four could be scored chronologically from April 2025 to October 2026. The fixed 50% forecast has a Brier score of 0.2500 on every row.
 
-The candidate improved on the statistical forecast for four of six equities on those same four dates, worsened for INFY and HDFCBANK, and beat fixed 50% for two equities. Omitting any one scored date gave a TCS Brier difference between −0.0362 and −0.0255. This omits an evaluation loss without refitting the earlier windows. The equity results share dates and are correlated. Four holdout dates and realized rates without a market-expectation series do not establish a robust or causal adjustment. The candidate is offline only.
+| Symbol | Statistical Brier | Candidate Brier | Passed the historical Brier screen |
+| --- | ---: | ---: | --- |
+| TCS | 0.2428 | 0.2141 | Yes |
+| INFY | 0.2857 | 0.3088 | No |
+| HDFCBANK | 0.2540 | 0.2785 | No |
+| RELIANCE | 0.2814 | 0.2703 | No |
+| ICICIBANK | 0.2579 | 0.2373 | Yes |
+| BHARTIARTL | 0.2925 | 0.2714 | No |
+
+Omitting one TCS validation loss gave candidate-minus-statistical Brier differences between −0.0362 and −0.0255. The models were fit afresh before each score. Omissions remove a single scored loss without refitting earlier models. The equities share the same four dates. These dates assess the candidate and inform its experimental validation screen. An independent estimate of the screened route's accuracy requires further completed decisions. Realized moves cannot distinguish surprises from anticipated decisions.
+
+A local API replay used December 3 market closes and the [RBI's genuine December 4, 2026 decision](https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64116) to raise the repo rate by 50 basis points. It returned a separate TCS conditional probability of **55.52%**, up **4.00 percentage points** from **51.52%**. The model's approximate 95% interval for the uncapped probability change was **−18.0 to +38.2 percentage points**. The interval holds the statistical baseline fixed and reflects uncertainty in the slope under the model assumptions. The existing TCS position's contribution under historical analogue stress was **−0.0773 percentage points**. The replay retained the recorded holdings. The same event against prices through December 8 returned the observed market window and withheld the conditional adjustment. A fake 75-basis-point hike, a lookalike RBI link, fabricated fraud, misleading publisher wording and a poisoned copy of the RBI document all left forecasts and holdings unchanged. The replay made zero inference calls.
 
 ```sh
 PYTHONPATH=backend python scripts/compare_sparse_policy.py india-bis.csv approved-snapshot-directory --symbol TCS
+PYTHONPATH=backend python scripts/replay_policy_shock.py approved-snapshot-directory rbi-capture --symbol TCS
 ```
 
-The input CSV uses BIS series `WS_CBPOL/D.IN` from 2021-12-01 through 2026-12-03. The market input is the seven-series authorized bundle through 2026-12-08 with fingerprint `61fd20273073f117f2514e68c0acc9fdfabdc0ae74703bf7c7dbe40a9bba8b56`. Raw market data remain outside Git.
+The BIS export uses series `WS_CBPOL/D.IN` from 2021-12-01 through 2026-12-03. The market input is the seven-series authorized bundle through 2026-12-08 with fingerprint `61fd20273073f117f2514e68c0acc9fdfabdc0ae74703bf7c7dbe40a9bba8b56`. The RBI capture contains the policy index as served on December 10, 2026, and the official HTML publications listed by the connector. The `--capture-rbi` flag retrieves those responses when the December 2026 event is still in the policy index's current decision list. The runtime uses the existing `MARKINIT_RBI_POLICY_RESOLUTIONS=1` setting. Raw market data remain outside Git.
 
 ## Earlier launch measurements
 
