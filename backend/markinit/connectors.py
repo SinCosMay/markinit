@@ -447,11 +447,15 @@ async def fetch_documents(company: Company) -> tuple[list[Document], list[str]]:
     async with _client() as client:
         public = os.environ.get("MARKINIT_PUBLIC_DEPLOYMENT") == "1"
         licensed = not public or os.environ.get("MARKINIT_PUBLIC_LICENSED_FEEDS") == "1"
-        feeds = _FEEDS if licensed else [feed for feed in _FEEDS if feed.name == "rbi"]
+        nse_allowed = licensed or os.environ.get("MARKINIT_PUBLIC_NSE_DISCLOSURES") == "1"
+        feeds = [
+            feed for feed in _FEEDS
+            if licensed or feed.name == "rbi" or (nse_allowed and feed.publisher == "NSE")
+        ]
         sources = [(feed.name, _rss(client, feed, company)) for feed in feeds]
         if os.getenv("MARKINIT_RBI_POLICY_RESOLUTIONS") == "1":
             sources.append(("rbi-policy", fetch_rbi_policy_decisions(client)))
-        if licensed and os.environ.get("MARKINIT_NSE_WEB_API") == "1":
+        if nse_allowed and os.environ.get("MARKINIT_NSE_WEB_API") == "1":
             sources.append(("nse-company", _nse_company(client, company)))
         if licensed and company.bse_code:
             sources.append(("bse", _bse(client, company)))

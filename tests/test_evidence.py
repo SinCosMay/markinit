@@ -534,3 +534,23 @@ def test_rbi_policy_connector_admits_only_real_index_links_and_dated_closed_sent
     assert item.text == decision
     assert connectors.connector_name(item) == "rbi-policy"
     assert item.published_at == datetime(2026, 12, 3, 18, 30, tzinfo=UTC)
+
+
+def test_public_nse_disclosures_do_not_enable_other_licensed_sources(monkeypatch):
+    monkeypatch.setenv("MARKINIT_PUBLIC_DEPLOYMENT", "1")
+    monkeypatch.delenv("MARKINIT_PUBLIC_LICENSED_FEEDS", raising=False)
+    monkeypatch.setenv("MARKINIT_NSE_WEB_API", "1")
+    monkeypatch.delenv("MARKINIT_RBI_POLICY_RESOLUTIONS", raising=False)
+    monkeypatch.delenv("MARKINIT_EVIDENCE_MODE", raising=False)
+    monkeypatch.delenv("MARKINIT_PUBLIC_NSE_DISCLOSURES", raising=False)
+    requests = mock_http(monkeypatch, lambda _: rss())
+
+    asyncio.run(connectors.fetch_documents(COMPANY))
+    assert {request.url.host for request in requests} == {"www.rbi.org.in"}
+
+    requests.clear()
+    monkeypatch.setenv("MARKINIT_PUBLIC_NSE_DISCLOSURES", "1")
+    asyncio.run(connectors.fetch_documents(COMPANY))
+    assert {request.url.host for request in requests} == {
+        "www.rbi.org.in", "www.nseindia.in", "nsearchives.nseindia.com",
+    }

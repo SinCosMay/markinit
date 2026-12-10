@@ -61,7 +61,8 @@ jobs:
         if: ${{ steps.snapshots.outputs.publish == 'true' }}
         env:
           VERCEL_TOKEN: ${{ secrets.MARKINIT_VERCEL_TOKEN }}
-          DEFAULT_PROVIDER: ${{ vars.MARKINIT_DEFAULT_PROVIDER || 'groq' }}
+          DEFAULT_PROVIDER: ${{ vars.MARKINIT_DEFAULT_PROVIDER || 'gemini' }}
+          NSE_DISCLOSURES: ${{ vars.MARKINIT_PUBLIC_NSE_DISCLOSURES || '0' }}
           GROQ_MODEL: ${{ vars.MARKINIT_GROQ_MODEL || 'openai/gpt-oss-120b' }}
           GEMINI_PROBE_MODEL: ${{ inputs.verify_gemini_model }}
         run: |
@@ -74,8 +75,10 @@ jobs:
             --env "MARKINIT_RELEASE=$GITHUB_SHA" \
             --env MARKINIT_PUBLIC_MARKET_SNAPSHOT_DIR=authorized_market \
             --env "MARKINIT_DEFAULT_PROVIDER=$DEFAULT_PROVIDER" --env "MARKINIT_GROQ_MODEL=$GROQ_MODEL" \
-            --env MARKINIT_GEMINI_MODEL=gemini-3.1-flash-lite \
-            --env MARKINIT_DEFAULT_REASONING_EFFORT=minimal --env MARKINIT_PUBLIC_MACRO_DEBATE=1 \
+            --env MARKINIT_GEMINI_MODEL=gemini-3.5-flash-lite \
+            --env MARKINIT_DEFAULT_REASONING_EFFORT=minimal \
+            --env "MARKINIT_PUBLIC_NSE_DISCLOSURES=$NSE_DISCLOSURES" \
+            --env "MARKINIT_NSE_WEB_API=$NSE_DISCLOSURES" \
             --env MARKINIT_RBI_POLICY_RESOLUTIONS=1 --env MARKINIT_MODEL_TIMEOUT_SECONDS=20 \
             --env MARKINIT_DEBATE_TIMEOUT_SECONDS=55 \
             --env MARKINIT_INFERENCE_MAX_REQUESTS_PER_DAY=240 \
